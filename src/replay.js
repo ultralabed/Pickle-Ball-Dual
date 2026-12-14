@@ -17,7 +17,7 @@ function compact(s) {
     players: s.players.map((p) => ({
       id: p.id, team: p.team, name: p.name, handed: p.handed, dupr: p.dupr, controller: p.controller,
       pos: v2(p.pos), vel: v2(p.vel), facing: p.facing,
-      anim: { name: p.anim.name, t: p.anim.t, side: p.anim.side, shot: p.anim.shot, tc: p.anim.tc, hit: p.anim.hit },
+      anim: { name: p.anim.name, t: p.anim.t, side: p.anim.side, shot: p.anim.shot, tc: p.anim.tc, hit: p.anim.hit, cy: p.anim.cy },
       isServer: p.isServer, isReceiver: p.isReceiver, emotion: p.emotion,
     })),
     score: { points: s.score.points.slice(), servingTeam: s.score.servingTeam, winner: s.score.winner },

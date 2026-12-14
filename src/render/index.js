@@ -1,9 +1,9 @@
 // View: Three.js renderer for the pickleball sim. Reads state + events, never mutates them.
 import * as THREE from 'three';
 import { buildCourt } from './court.js';
-import { createCharacter } from './character.js';
+import { createCharacter, setCharacterQuality } from './character.js';
 import { createEffects } from './effects.js';
-import { evalAnim, applyLegCycle, warpSwingTime, NCH, ANIM_DURATION, C } from './pose.js';
+import { evalAnim, applyLegCycle, warpSwingTime, NCH, ANIM_DURATION, C, STROKE_NAMES, POSE_CONTACT, evalVariant, setStrokeAnchors } from './pose.js';
 const C_hipsDY = C.hipsDY, C_rootY = C.rootY;
 import { clamp, damp, lerp, smoothstep, angleDiff } from './util.js';
 
@@ -21,6 +21,7 @@ const PORTRAIT = { up: 4.2, back: 8.5, aim: 2.2, hTan: 0.27 };   // play-camera 
 
 export function createView(canvas, opts = {}) {
   let quality = QUALITY[opts.quality] ? opts.quality : 'high';
+  setCharacterQuality(quality);   // body detail follows the graphics setting (applies to characters built after this)
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: opts.antialias !== false, powerPreference: 'high-performance', preserveDrawingBuffer: !!opts.preserveDrawingBuffer });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -60,11 +61,37 @@ export function createView(canvas, opts = {}) {
       const humanRing = p.controller === 'human';
       const ch = createCharacter({ id: p.id, team: p.team, handed: p.handed || 'R', human: humanRing, look: p.team === 1 && p.id < 2 ? 2 : p.id });
       scene.add(ch.root);
+      if (!anchorsDone) calibrateAnchors(ch);
       players.set(p.id, {
         id: p.id, ch, handed: p.handed, human: humanRing, team: p.team, P: new Float32Array(NCH), last: new Float32Array(NCH), from: null,
         name: null, lastT: 0, phase: 0, speed: 0, fc: 0, lc: 0, facing: 0, ghost: 1, ghostT: 1, first: true,
       });
     }
+  }
+
+  // Measure, on the real character, where the paddle face is at the contact key of every low / mid / high stroke variant, so the
+  // height blend (pose.js heightWeights) puts the paddle at the ball whatever the body proportions are.
+  let anchorsDone = false;
+  function calibrateAnchors(ch) {
+    anchorsDone = true;
+    try {
+      const P = new Float32Array(NCH), anch = {}, env = { lookAt: null, time: 0, dt: 0, emotion: 'neutral', animName: 'ready', animT: 0, ghost: 1 };
+      const y = new THREE.Vector3();
+      ch.root.position.set(0, 0, 0); ch.root.rotation.y = 0;
+      for (const n of [...STROKE_NAMES, 'smash']) {
+        anch[n] = {};
+        for (const sd of ['forehand', 'backhand']) {
+          const o = {};
+          for (const v of ['low', 'mid', 'high']) {
+            evalVariant(P, n, sd, v, POSE_CONTACT[n]);
+            ch.apply(P, env); ch.root.updateMatrixWorld(true);
+            ch.paddleFace.getWorldPosition(y); o[v] = y.y;
+          }
+          anch[n][sd] = o;
+        }
+      }
+      setStrokeAnchors(anch);
+    } catch (e) { /* keep the defaults */ }
   }
 
   function poseOne(r, st, dt) {
@@ -89,7 +116,12 @@ export function createView(canvas, opts = {}) {
     const P = r.P;
     // key the contact pose to the sim's (predicted / actual) contact time so the paddle meets the ball
     const pt = warpSwingTime(a.name, a.t, a.tc);
-    evalAnim(P, a.name, pt, a.side, { phase: r.phase, speed: Math.max(r.speed, 0.5) });
+    // contact height (sim anim.cy: predicted before the hit, actual after) -> low / mid / high stroke variants. Smoothed so a
+    // changing prediction never pops, snapped when a new swing starts.
+    if (a.cy === undefined) r.cyS = undefined;
+    else if (r.cyS === undefined || a.t < r.lastT - 1e-4 || r.first || dt > 0.2) r.cyS = a.cy;
+    else r.cyS += (a.cy - r.cyS) * damp(24, dt);
+    evalAnim(P, a.name, pt, a.side, { phase: r.phase, speed: Math.max(r.speed, 0.5), cy: r.cyS });
     const weight = smoothstep(0.25, 1.4, r.speed) * (SWING_LEG_MIX[a.name] ?? 1);
     applyLegCycle(P, { phase: r.phase, speed: r.speed, fc: r.fc, lc: r.lc }, weight);
 
@@ -129,10 +161,15 @@ export function createView(canvas, opts = {}) {
     ch.paddleFace.getWorldPosition(_pf);
     let dx = _tg.x - _pf.x, dz = _tg.z - _pf.z, dy = _tg.y - _pf.y;
     const hd = Math.hypot(dx, dz), cap = 1.0;
+    r.gap = { dy, hd };   // authored-pose error before the snap (debug / playtests)
     if (hd > cap) { dx *= cap / hd; dz *= cap / hd; }
     const k = w * 0.92;
-    if (dy < 0) r.P[C_hipsDY] += Math.min(0.42, -dy * 0.75) * k;
-    else r.P[C_rootY] += Math.min(0.35, dy * 0.6) * k;
+    // The authored low / mid / high stroke variants (pose.js, driven by anim.cy) already put the paddle near the ball; this only
+    // trims the last few centimetres.
+    // (smash / serve have a single authored contact height, so they keep the full crouch / rise compensation)
+    const full = a.name === 'smash' || a.name === 'serve';
+    if (dy < 0) r.P[C_hipsDY] += Math.min(full ? 0.42 : 0.16, -dy * (full ? 0.75 : 0.4)) * k;
+    else r.P[C_rootY] += Math.min(full ? 0.35 : 0.14, dy * (full ? 0.6 : 0.4)) * k;
     ch.root.position.x += dx * k; ch.root.position.z += dz * k;
     r.snap = k;
     ch.apply(r.P, { ...env, dt: 0 });
@@ -335,7 +372,7 @@ export function createView(canvas, opts = {}) {
     setCameraOverride(o) { camOverride = o; if (!o) camInit = false; },
     setQuality(q) {
       if (!QUALITY[q]) return;
-      quality = q; court.setShadowSize(QUALITY[q].shadow); court.rebuildCrowd(QUALITY[q].crowd); court.setLowPower(q === 'low');
+      quality = q; setCharacterQuality(q); court.setShadowSize(QUALITY[q].shadow); court.rebuildCrowd(QUALITY[q].crowd); court.setLowPower(q === 'low');
       if (renderer.shadowMap.type !== QUALITY[q].shadowType) {
         renderer.shadowMap.type = QUALITY[q].shadowType;
         scene.traverse((o) => { const m = o.material; if (m) for (const x of [].concat(m)) x.needsUpdate = true; });   // shadow shaders differ per filter

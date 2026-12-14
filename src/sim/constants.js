@@ -38,3 +38,13 @@ export const TIMING = Object.freeze({
 
 export const REACH = 1.3;
 export const SMASH_Y = 1.6;
+
+// Contact-height bands (ball height y at the hit, metres). Net: 0.864 centre / 0.914 posts.
+//   low      y < LOW_Y  (below net height: knees / shins)       -> must lift the ball, dink / drop / reset
+//   mid      LOW_Y..HIGH_Y (waist to chest, at / above the net) -> full drive, punch volley
+//   high     HIGH_Y..SMASH_Y (shoulder / head)                  -> attacking put-away drives
+//   overhead y > SMASH_Y                                        -> smash
+// Physics and animation blend smoothly over +-HEIGHT_BLEND around each threshold (see height.js).
+export const LOW_Y = 0.75;
+export const HIGH_Y = 1.35;
+export const HEIGHT_BLEND = 0.15;

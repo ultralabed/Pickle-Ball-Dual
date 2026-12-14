@@ -66,10 +66,16 @@ const PRESET = {
   drop:   { tot0: 2.5, tot: 2.9, totF: 3.1, tw: 0.12, tc: 0.19, tf: 0.34, te: 0.55, wind: 0.5, fol: 0.5, dy: 0.32, ep0: 1.0, el0: 1.25, wr0: 0.9, ep: 1.15, el: 0.8, wr: 0.7, epF: 1.65, elF: 1.0, wrF: 0.8, dyF: 0.2, step: 0.8, open: 0.35 },
   dink:   { tot0: 2.5, tot: 2.9, totF: 3.2, tw: 0.11, tc: 0.18, tf: 0.32, te: 0.52, wind: 0.2, fol: 0.22, dy: 0.46, ep0: 0.95, el0: 1.3, wr0: 0.9, ep: 1.0, el: 0.95, wr: 0.8, epF: 1.3, elF: 0.9, wrF: 1.1, dyF: 0.36, step: 0.6, open: 0.4 },
   lob:    { tot0: 1.5, tot: 2.3, totF: 3.1, tw: 0.12, tc: 0.18, tf: 0.34, te: 0.56, wind: 0.5, fol: 0.5, dy: 0.38, ep0: -0.25, el0: 0.5, wr0: 0.5, ep: 0.9, el: 0.45, wr: 0.7, epF: 2.75, elF: 0.4, wrF: 0.3, dyF: -0.02, step: 0.9, open: 0.95 },
-  volley: { tot0: 2.6, tot: 2.9, totF: 2.9, tw: 0.07, tc: 0.13, tf: 0.22, te: 0.38, wind: 0.18, fol: 0.3, dy: 0.08, ep0: 1.1, el0: 1.5, wr0: 0.8, ep: 1.3, el: 0.9, wr: 0.6, epF: 1.45, elF: 0.6, wrF: 0.5, dyF: 0.15, step: 0.5, open: 0.1 },
+  volley: { tot0: 2.6, tot: 2.9, totF: 2.9, tw: 0.07, tc: 0.13, tf: 0.22, te: 0.38, wind: 0.18, fol: 0.3, dy: 0.16, ep0: 1.1, el0: 1.5, wr0: 0.8, ep: 1.12, el: 0.9, wr: 0.6, epF: 1.45, elF: 0.6, wrF: 0.5, dyF: 0.15, step: 0.5, open: 0.1 },
 };
-function stroke(side, o) {
+function stroke(side, o0, d) {
+  const o = d && d.o ? { ...o0, ...d.o } : o0;
   const w = o.wind, f = o.fol, st = o.step;
+  const ks = stroke0(side, o, w, f, st);
+  if (d) for (const [i, name] of [[1, 'tw'], [2, 'tc'], [3, 'tf']]) { const dd = d[name]; if (dd) for (const k in dd) ks[i].p[C[k]] += dd[k]; }
+  return ks;
+}
+function stroke0(side, o, w, f, st) {
   if (side !== 'backhand') {
     return keys(READY, [
       [0, {}],
@@ -118,9 +124,73 @@ function stroke(side, o) {
   ]);
 }
 
+// ---------------------------------------------------------------- contact-height variants
+// Heights mirror src/sim/constants.js (LOW_Y 0.75, HIGH_Y 1.35); the view does not import the sim.
+// ANCH[name][side] = { low, mid, high }: world height (m) of the paddle face at the contact key of each pure variant. The view
+// measures them on the real character at start-up (setStrokeAnchors), so the blend tracks the ball height whatever the body
+// proportions are; these defaults are only used before that.
+const ANCH = {};
+const DEF_ANCH = { low: 0.3, mid: 1.1, high: 1.6 };
+export function setStrokeAnchors(a) { for (const k in a) ANCH[k] = a[k]; }
+export const getStrokeAnchors = () => ANCH;
+/** Blend weights {low, mid, high} for contact height cy: piecewise linear between the variants' paddle heights, so the paddle
+ *  follows the ball. */
+export function heightWeights(cy, anch) {
+  if (cy === undefined || cy === null || !(cy === cy)) return { low: 0, mid: 1, high: 0 };
+  const a = anch || DEF_ANCH;
+  const yl = a.low, ym = Math.min(1.3, Math.max(a.mid, yl + 0.2)), yh = Math.max(a.high, ym + 0.2);
+  if (cy <= yl) return { low: 1, mid: 0, high: 0 };
+  if (cy < ym) { const u = (cy - yl) / (ym - yl); return { low: 1 - u, mid: u, high: 0 }; }
+  if (cy < yh) { const u = (cy - ym) / (yh - ym); return { low: 0, mid: 1 - u, high: u }; }
+  return { low: 0, mid: 0, high: 1 };
+}
+export const STROKE_NAMES = ['drive', 'drop', 'dink', 'lob', 'volley'];
+/** Evaluate one pure variant ('low' | 'mid' | 'high') of a stroke at pose time t (for calibration). */
+export function evalVariant(out, name, side, variant, t) {
+  const sd = side === 'backhand' ? 'backhand' : 'forehand';
+  if (name === 'smash') { evalKeys(out, (variant === 'low' ? TSL : T)[name][sd], t); return; }
+  const tab = variant === 'low' ? TL : variant === 'high' ? TH : T;
+  evalKeys(out, tab[name][sd], t);
+}
+function lowVariant(o, side) { return LOW_D(o, side); }
+function highVariant(o, side) { return HIGH_D(o, side); }
+// Additive, relative channel changes on the stroke's tw (back-swing) / tc (contact) / tf (follow-through) keys, so they keep
+// working when the body proportions change (snapPaddle trims the last few centimetres).
+const armD = (dEp, dEl, dTot) => ({ rShPitch: dEp, rElFlex: dEl, rWrX: dTot - dEp - dEl });
+const add = (...os) => { const r = {}; for (const o of os) for (const k in o) r[k] = (r[k] || 0) + o[k]; return r; };
+// LOW: deep knee bend + wide base, flat (not hunched) back, short back-swing, open face, paddle head BELOW the wrist,
+// follow-through scoops / brushes up.
+const LOW_D = (o, side) => {
+  const bh = side === 'backhand' ? 1 : 0;
+  const deep = Math.max(0, 0.42 - o.dy);
+  const deepF = Math.max(0, 0.36 - o.dyF);
+  return {
+    o: { wind: o.wind * 0.55, fol: o.fol * 0.8, step: o.step * 0.45 },
+    tw: add({ hipsDY: deep * 0.8, hipsPitch: -0.2, spPitch: 0.06, lFootOut: 0.08, rFootOut: 0.08 }, armD(-0.3, 0.0, -0.4)),
+    tc: add({ hipsDY: deep, hipsPitch: -0.3, spPitch: 0.1, hdPitch: 0.1, padOpen: 0.35, lFootOut: 0.2, rFootOut: 0.2, lFootF: 0.05, lShAbd: 0.2 },
+      armD(-0.35, -0.1, 1.3 - o.tot - 0 * bh)),
+    tf: add({ hipsDY: deepF, hipsPitch: -0.2, spPitch: 0.08, padOpen: 0.25, lFootOut: 0.1, rFootOut: 0.1, lShAbd: 0.2 },
+      armD(0.55, 0, 2.4 - o.totF)),
+  };
+};
+// HIGH: stand tall, elbow raised, paddle head up above the wrist, the swing travels down and forward through the ball.
+const HIGH_D = (o, side) => ({
+  o: { wind: o.wind * 0.8, step: o.step * 0.35 },
+  tw: add({ hipsDY: -Math.max(0, o.dy - 0.06) * 0.8, spPitch: 0.1, hdPitch: 0.1, rShAbd: 0.45 }, armD(0.7, 0.5, 0)),
+  tc: add({ hipsDY: -Math.max(0, o.dy - 0.05), spPitch: 0.14, hdPitch: 0.25, rShAbd: 0.3, lShPitch: 0.5, lShAbd: 0.2 },
+    armD(0.45, -0.2, Math.max(0, 3.0 - o.tot))),
+  tf: add({ hipsDY: -Math.max(0, o.dyF - 0.1) * 0.6, spPitch: -0.1, rShAbd: 0.1 }, armD(-0.55, 0.3, 1.9 - o.totF)),
+});
+
 const T = {};
-for (const n of ['drive', 'drop', 'dink', 'lob', 'volley']) {
+const STROKES = ['drive', 'drop', 'dink', 'lob', 'volley'];
+// Contact-height variants of every stroke: T[name][side] = mid keys, TL / TH = low / high variants (same key times, so
+// POSE_CONTACT / warpSwingTime are unchanged). evalAnim blends them by the contact height `cy` (sim: anim.cy).
+const TL = {}, TH = {};
+for (const n of STROKES) {
   T[n] = { forehand: stroke('forehand', PRESET[n]), backhand: stroke('backhand', PRESET[n]) };
+  TL[n] = { forehand: stroke('forehand', PRESET[n], lowVariant(PRESET[n], 'forehand')), backhand: stroke('backhand', PRESET[n], lowVariant(PRESET[n], 'backhand')) };
+  TH[n] = { forehand: stroke('forehand', PRESET[n], highVariant(PRESET[n], 'forehand')), backhand: stroke('backhand', PRESET[n], highVariant(PRESET[n], 'backhand')) };
 }
 // volley is held up in front, so its base pose is a punch-ready position
 // ---------------------------------------------------------------- smash (overhead + jump)
@@ -152,6 +222,17 @@ const smashKeys = keys(READY, [
   [0.68, {}],
 ]);
 T.smash = { forehand: smashKeys, backhand: smashKeys };
+// Smash height variant for a lower overhead ball (~1.6-1.9 m): hardly any jump, arm less extended. The pose above is for a ball
+// ~2.4 m up; evalAnim blends the two by anim.cy (weights from the measured paddle heights, see ANCH.smash).
+const smashLowKeys = smashKeys.map((k, i) => {
+  const p = k.p.slice();
+  const add = (o) => { for (const c in o) p[C[c]] += o[c]; };
+  if (i === 2) add({ rootY: -0.14, rShPitch: -0.35 });
+  else if (i === 3) add({ rootY: -0.3, hipsDY: 0.12, rShPitch: -1.0, rElFlex: 0.5, rWrX: -0.2, spPitch: -0.05 });
+  else if (i === 4) add({ rootY: -0.12 });
+  return { t: k.t, p, ease: k.ease };
+});
+const TSL = { smash: { forehand: smashLowKeys, backhand: smashLowKeys } };
 
 // ---------------------------------------------------------------- serve (underhand)
 const SERVE_READY = {
@@ -200,8 +281,18 @@ const tmp = new Float32Array(NCH);
 /** Evaluate the upper-body/stance pose for an animation. ctx: {phase (run cycle rad), speed} */
 export function evalAnim(out, name, t, side, ctx) {
   const tab = T[name] || T.ready;
-  const ks = (tab[side === 'backhand' ? 'backhand' : 'forehand']);
-  evalKeys(out, ks, Math.max(0, t));
+  const sd = side === 'backhand' ? 'backhand' : 'forehand';
+  evalKeys(out, tab[sd], Math.max(0, t));
+  if (name === 'smash' && ctx && ctx.cy !== undefined) {
+    const a = ANCH.smash && ANCH.smash[sd], lo = a ? a.low : 1.7, hi = a ? Math.max(a.mid, lo + 0.2) : 2.5;
+    const w = clamp((hi - ctx.cy) / (hi - lo), 0, 1);       // 1 = the lower-ball variant
+    if (w > 1e-3) { evalKeys(tmp, TSL.smash[sd], Math.max(0, t)); for (let j = 0; j < NCH; j++) out[j] += (tmp[j] - out[j]) * w; }
+  } else if (TL[name] && ctx && ctx.cy !== undefined) {
+    // blend the low / high variants over the mid pose by contact height
+    const w = heightWeights(ctx.cy, ANCH[name] && ANCH[name][sd]), tt = Math.max(0, t);
+    if (w.low > 1e-3) { evalKeys(tmp, TL[name][sd], tt); const k = w.low; for (let j = 0; j < NCH; j++) out[j] += (tmp[j] - out[j]) * k; }
+    if (w.high > 1e-3) { evalKeys(tmp, TH[name][sd], tt); const k = w.high; for (let j = 0; j < NCH; j++) out[j] += (tmp[j] - out[j]) * k; }
+  }
   const sn = Math.sin, cs = Math.cos;
   if (name === 'ready' || !T[name]) {
     out[C.hipsDY] += 0.018 + 0.022 * sn(t * 6.0);

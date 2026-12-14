@@ -3,6 +3,7 @@
 import { COURT } from './constants.js';
 import { trace, netTop } from './physics.js';
 import { clamp } from './util.js';
+import { heightBlend, heightBand } from './height.js';
 
 const R = COURT.ballR;
 const DEG = Math.PI / 180;
@@ -10,6 +11,9 @@ const DEG = Math.PI / 180;
 // Skill -> overall error multiplier (tuned by tests/tools).
 export const SKILL = { 3: 1.9, 4: 1.15, 5: 0.72, 6: 0.46 };
 export const HUMAN_EASE = 0.85;
+// Contact-height tuning for drives: speed cap range for a low ball (m/s, at LOW_Y-ish -> at the shoelaces), extra net clearance
+// asked of a low drive (m, at the shoelaces), speed bonus and shortening of the landing point (m) for a high-ball put-away.
+export const LIM = { lowCapMax: 18.5, lowCapMin: 7.5, lowClear: 0.45, hiSpeed: 0.2, hiShort: 2.2 };
 
 export function skillScale(dupr) {
   const d = clamp(dupr, 3, 6);
@@ -73,10 +77,10 @@ function solveLow(P, ux, uz, D, s) {
   return (lo + hi) / 2;
 }
 
-function solveFlat(P, ux, uz, D, s0, clear, mode) {
+function solveFlat(P, ux, uz, D, s0, clear, mode, sMax = 45) {
   let s = s0;
   let th = solveLow(P, ux, uz, D, s);
-  while (th === null && s < 45) { s *= 1.12; th = solveLow(P, ux, uz, D, s); }
+  while (th === null && s < sMax) { s = Math.min(sMax, s * 1.12); th = solveLow(P, ux, uz, D, s); }
   if (th === null) return null;
   for (let k = 0; k < 18; k++) {
     const res = evalAt(P, ux, uz, s, th);
@@ -88,12 +92,12 @@ function solveFlat(P, ux, uz, D, s0, clear, mode) {
   return null;
 }
 
-function solveArc(P, ux, uz, D, th0, thMax, clear, mode) {
+function solveArc(P, ux, uz, D, th0, thMax, clear, mode, sMax = 45) {
   let last = null;
   for (let thd = th0; thd <= thMax; thd += 3) {
     const th = thd * DEG;
-    if (landDist(P, ux, uz, 45, th) < D) continue;
-    let lo = 1, hi = 45;
+    if (landDist(P, ux, uz, sMax, th) < D) continue;
+    let lo = 1, hi = sMax;
     for (let i = 0; i < 15; i++) {
       const mid = (lo + hi) / 2;
       if (landDist(P, ux, uz, mid, th) < D) lo = mid; else hi = mid;
@@ -108,16 +112,24 @@ function solveArc(P, ux, uz, D, th0, thMax, clear, mode) {
 
 function solve(P, tx, tz, spec) {
   const dx = tx - P.x, dz = tz - P.z;
-  const D = Math.max(0.4, Math.hypot(dx, dz));
+  let D = Math.max(0.4, Math.hypot(dx, dz));
   const ux = dx / D, uz = dz / D;
+  const sMax = spec.sMax || 45;
+  if (spec.sMax) {
+    // speed-capped shot (drive from a low ball): it simply cannot reach a far target, so it falls short (a pop-up)
+    let dm = 0;
+    for (const a of [25, 35, 45]) dm = Math.max(dm, landDist(P, ux, uz, sMax, a * DEG));
+    if (D > dm * 0.97) D = Math.max(0.4, dm * 0.97);
+  }
   let sol = null;
-  if (spec.flat) sol = solveFlat(P, ux, uz, D, spec.s0, spec.clear, spec.mode);
-  if (!sol) sol = solveArc(P, ux, uz, D, spec.th0 ?? 35, spec.thMax ?? 72, spec.clear, spec.mode);
+  if (spec.flat) sol = solveFlat(P, ux, uz, D, spec.s0, spec.clear, spec.mode, sMax);
+  if (!sol) sol = solveArc(P, ux, uz, D, spec.th0 ?? 35, spec.thMax ?? 72, spec.clear, spec.mode, sMax);
   if (!sol) {
     // last resort: lob it over at 50 degrees at a speed that roughly reaches
-    const s = clamp(Math.sqrt(D * 9.81) * 1.25, 3, 40);
+    const s = clamp(Math.sqrt(D * 9.81) * 1.25, 3, spec.sMax ? sMax : 40);
     sol = { v: velOf(ux, uz, s, 50 * DEG), res: null };
   }
+  sol.tx = P.x + ux * D; sol.tz = P.z + uz * D;
   return sol;
 }
 
@@ -142,6 +154,7 @@ export function planShot(c, rnd) {
   const dir = c.team === 0 ? -1 : 1; // z direction of the shot
   const ownDist = Math.abs(P.z);
   let kind = c.shot, sp = 0, spec, tx, depth, sg, farF = 0;
+  const hb = heightBlend(P.y);
 
   if (c.shot === 'serve') {
     kind = c.serveType === 'drive' ? 'serveDrive' : 'serve';
@@ -159,11 +172,21 @@ export function planShot(c, rnd) {
     else if (c.serveType === 'lob') { spec = { th0: 58, thMax: 72, clear: 1.2 }; sp = -0.2; }
     else { spec = { th0: 36, thMax: 70, clear: 0.55 }; sp = -0.4; }
   } else if (c.shot === 'drive') {
+    // Contact height matters (see SPEC "Contact height"): a low ball must be lifted (speed cap, bigger net clearance, extra
+    // error, pop-ups); a mid ball above the net is a full drive (volleys are flatter punches); a high ball is a put-away.
+    const lowF = hb.low, hiF = hb.high;
     sg = sigmas(c, 'drive');
-    depth = COURT.halfL - clamp(1.3 * sg.z0, 0.9, 1.9) * (c.human ? 1.2 : 1);
-    tx = targetX(c, clamp(1.3 * sg.x0, 0.35, 1.3));
     const pw = clamp(c.power, 0, 1);
-    spec = { flat: true, s0: 11.5 + 7 * pw, clear: 0.2 };
+    sg.x *= (1 + 0.8 * lowF) * (1 - 0.22 * hiF); sg.z *= (1 + 0.8 * lowF) * (1 - 0.22 * hiF);
+    sg.c *= (1 + 2.4 * lowF * (0.4 + 0.8 * pw)) * (1 - 0.25 * hiF);
+    depth = COURT.halfL - clamp(1.3 * sg.z0, 0.9, 1.9) * (c.human ? 1.2 : 1);
+    depth -= lowF * (0.3 + 2.2 * pw * pw) + hiF * LIM.hiShort;
+    tx = targetX(c, clamp(1.3 * sg.x0, 0.35, 1.3) * (1 - 0.25 * hiF));
+    const sMax = LIM.lowCapMax - (LIM.lowCapMax - LIM.lowCapMin) * lowF;
+    const punch = c.volley ? 0.08 * (1 - lowF) : 0;
+    spec = { flat: true, s0: Math.min(11.5 + 7 * pw, sMax) * (1 + LIM.hiSpeed * hiF),
+             clear: 0.2 + LIM.lowClear * lowF - punch - 0.13 * hiF };
+    if (lowF > 0.02) spec.sMax = sMax;
     sp = 0.1;
   } else if (c.shot === 'smash') {
     sg = sigmas(c, 'smash');
@@ -173,6 +196,7 @@ export function planShot(c, rnd) {
     sp = -0.1;
   } else if (c.shot === 'drop') {
     sg = sigmas(c, 'drop');
+    sg.x *= 1 - 0.12 * hb.low + 0.2 * hb.high; sg.z *= 1 - 0.12 * hb.low + 0.2 * hb.high; sg.c *= 1 - 0.12 * hb.low;
     depth = 1.15;
     tx = targetX(c, clamp(1.0 * sg.x0, 0.35, 1.0));
     spec = { th0: 33, thMax: 72, clear: 0.55 };
@@ -180,6 +204,7 @@ export function planShot(c, rnd) {
   } else if (c.shot === 'dink') {
     farF = clamp((ownDist - 3.4) / 2.5, 0, 1);
     sg = sigmas(c, 'dink', farF);
+    sg.x *= 1 - 0.12 * hb.low + 0.2 * hb.high; sg.z *= 1 - 0.12 * hb.low + 0.2 * hb.high; sg.c *= 1 - 0.12 * hb.low;
     depth = 0.9 + 1.0 * farF;
     tx = targetX(c, clamp(0.9 * sg.x0, 0.3, 0.9));
     spec = { th0: 28, thMax: 72, clear: 0.22 + 0.4 * farF };
@@ -204,9 +229,9 @@ export function planShot(c, rnd) {
   const sol = solve(P, txe, tz, spec);
   const speed = Math.hypot(sol.v.x, sol.v.y, sol.v.z);
   return {
-    v: sol.v, sp, shot: c.shot, res: sol.res,
+    v: sol.v, sp, shot: c.shot, res: sol.res, band: heightBand(P.y),
     power: c.shot === 'drive' ? clamp(c.power, 0, 1) : clamp(speed / 20, 0, 1),
-    target: { x: txe, z: tz },
+    target: { x: sol.tx ?? txe, z: sol.tz ?? tz },
   };
 }
 

@@ -4,17 +4,20 @@ import { COURT } from './constants.js';
 import { predictPath } from './physics.js';
 import { nextRand, nextGauss } from './rng.js';
 import { clamp, sideSign, level, maxSpeed } from './util.js';
+import { heightBlend } from './height.js';
 
 export const PROF = {
   3: { react: 0.45, timeSD: 0.05, volleyNear: 0.2, volleyFar: 0.04, smash: 0.45, kMistake: 0.12, third: 0.15,
-       lob3: 0.15, dropVsNet: 0.2, lobP: 0.15, driveBack: 0.65, dinkP: 0.45, speedUp: 0.5, serveDrive: 0.1, atp: 0 },
+       lob3: 0.15, dropVsNet: 0.2, lobP: 0.15, driveBack: 0.65, dinkP: 0.45, speedUp: 0.5, serveDrive: 0.1, atp: 0, lowDrive: 0.55, highAtk: 0.6, highPow: 0.65 },
   4: { react: 0.30, timeSD: 0.03, volleyNear: 0.5, volleyFar: 0.1, smash: 0.7, kMistake: 0.03, third: 0.5,
-       lob3: 0.08, dropVsNet: 0.55, lobP: 0.08, driveBack: 0.45, dinkP: 0.75, speedUp: 0.2, serveDrive: 0.2, atp: 0 },
+       lob3: 0.08, dropVsNet: 0.55, lobP: 0.08, driveBack: 0.45, dinkP: 0.75, speedUp: 0.2, serveDrive: 0.2, atp: 0, lowDrive: 0.2, highAtk: 0.85, highPow: 0.78 },
   5: { react: 0.20, timeSD: 0.018, volleyNear: 0.65, volleyFar: 0.15, smash: 0.85, kMistake: 0, third: 0.85,
-       lob3: 0.03, dropVsNet: 0.8, lobP: 0.1, driveBack: 0.3, dinkP: 0.78, speedUp: 0.45, serveDrive: 0.4, atp: 0.35 },
+       lob3: 0.03, dropVsNet: 0.8, lobP: 0.1, driveBack: 0.3, dinkP: 0.78, speedUp: 0.45, serveDrive: 0.4, atp: 0.35, lowDrive: 0.07, highAtk: 0.95, highPow: 0.88 },
   6: { react: 0.12, timeSD: 0.008, volleyNear: 0.8, volleyFar: 0.25, smash: 0.95, kMistake: 0, third: 0.88,
-       lob3: 0.02, dropVsNet: 0.85, lobP: 0.1, driveBack: 0.25, dinkP: 0.8, speedUp: 0.55, serveDrive: 0.55, atp: 1 },
+       lob3: 0.02, dropVsNet: 0.85, lobP: 0.1, driveBack: 0.25, dinkP: 0.8, speedUp: 0.55, serveDrive: 0.55, atp: 1, lowDrive: 0.04, highAtk: 0.98, highPow: 0.92 },
 };
+// lowDrive: chance a drive picked by the base logic is still played at a very low ball (the rest become dink / drop).
+// highAtk / highPow: chance of attacking a high ball (shoulder height and above) and the drive power used.
 
 const DEPTH = { up: 3.05, mid: 4.5, back: 6.0 };
 const SDEPTH = { up: 3.7, mid: 5.0, back: 6.2 };
@@ -147,10 +150,11 @@ function plan(sim, p, mem, prof) {
       const inK = own + 0.45 <= K + 0.12 && !mem.kIgnore;
       if (inK) continue;
       if (sm.y > 1.6 && sm.y < 2.15) { if (wantSmash) { pick = sm; break; } continue; }
-      if (sm.y >= 0.55 && sm.y <= 1.5 && wantVolley) { pick = sm; break; }
+      if (sm.y >= 0.55 && sm.y <= 1.6 && wantVolley) { pick = sm; break; }
       continue;
     }
     if (sm.vy > 0.4) continue;
+    if (sm.y > 1.25 && sm.y <= 1.6 && wantSmash && sm.y >= 0.1) { pick = sm; break; } // high bounce: attack it
     if (sm.y > 1.25 || sm.y < 0.1) continue;
     pick = sm;
     break;
@@ -262,6 +266,22 @@ function chooseShot(sim, p, mem, prof) {
   else swing = ownZ > 3.5 ? 'drop' : 'dink';
   // jammed by a fast ball: reset it softly (skilled players)
   if (L >= 5 && ballSpeed > 13 && swing === 'drive' && y < 1.6 && ownZ <= 4.3 && r2 < 0.5) swing = 'drop';
+  // Contact height modifies the base choice (SPEC "Contact height"): low balls are lifted (dink / drop / reset), high balls
+  // are attacked, mid balls keep the base logic (punch volley / speed-up).
+  const hb = heightBlend(y);
+  const r3 = nextRand(I), r4 = nextRand(I);
+  if (hb.over < 0.5 && hb.high > 0.2 && hits > 1 && r3 < prof.highAtk * Math.min(1, hb.high * 1.6)) {
+    swing = 'drive';
+    power = clamp(prof.highPow + (r4 - 0.5) * 0.1, 0.4, 1);
+  } else if (swing === 'drive' && hb.low > 0.15 && hb.over < 0.5) {
+    const keep = 1 - hb.low * (1 - prof.lowDrive);
+    if (r3 >= keep) {
+      swing = (ownZ > 3.6 || r4 < 0.35) ? 'drop' : 'dink';
+      if (L >= 5 && ownZ > 5 && r4 > 0.9) swing = 'lob';
+    } else if (L <= 3) power = Math.max(power, 0.55); // 3.0 players still muscle it
+  } else if (swing === 'drive' && L >= 4 && volley && hb.mid > 0.5 && ownZ <= 3.8 && power < 0.55 && r4 < 0.5) {
+    power = 0.6; // punch volley
+  }
   const tx = pickTx(s, I, p, L, swing, ownZ);
   return { swing, power, tx, aim: tx > 0.5 ? 1 : tx < -0.5 ? -1 : 0 };
 }

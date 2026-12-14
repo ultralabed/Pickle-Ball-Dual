@@ -2,6 +2,7 @@ import { COURT, DT, TIMING, REACH, SMASH_Y } from './constants.js';
 import { nextRand, nextGauss, seedToState } from './rng.js';
 import { stepFlight, netCrossing, bounceVel, trace, predictPath } from './physics.js';
 import { planShot } from './shots.js';
+import { heightBand } from './height.js';
 import { initHalves, initScore, assignServe, resolveRally, callWords } from './rules.js';
 import { clamp, sideSign, worldSign, maxSpeed, reachDist, angleDiff, inKitchen } from './util.js';
 import { aiInput, aiOnHit } from './ai.js';
@@ -170,9 +171,9 @@ function sideOf(p, ball) {
   return rightness <= 0.05 ? 'forehand' : 'backhand';
 }
 
-function swingAnimName(s, p, shot) {
+function swingAnimName(s, p, shot, noSmash = false) {
   const b = s.ball;
-  if (shot === 'drive' && b.pos.y > 1.45 && Math.hypot(b.pos.x - p.pos.x, b.pos.z - p.pos.z) < 3) return 'smash';
+  if (!noSmash && shot === 'drive' && b.pos.y > 1.45 && Math.hypot(b.pos.x - p.pos.x, b.pos.z - p.pos.z) < 3) return 'smash';
   if (shot !== 'lob' && b.bounces === 0 && b.lastHitBy !== null && s.players[b.lastHitBy].team !== p.team &&
       Math.hypot(b.pos.x - p.pos.x, b.pos.z - p.pos.z) < 4.5) return 'volley';
   return shot;
@@ -243,7 +244,15 @@ function updatePlayer(sim, p, inp) {
   if (sw) {
     sw.t += DT;
     if (!sw.serve && sw.t < 0.1) sw.side = sideOf(p, s.ball.pos);
-    if (!sw.contacted) sw.tc = predictContact(sim, p, sw);
+    if (!sw.contacted) {
+      sw.tc = predictContact(sim, p, sw);
+      // the early guess (ball height when the swing started) is corrected by the predicted contact height, so a drive does not
+      // start as a smash and flip to a groundstroke pose at contact (or the other way round)
+      if (!sw.serve && sw.shot === 'drive' && sw.t < 0.1 && sw.cy !== undefined) {
+        if (sw.animName === 'smash' && sw.cy < SMASH_Y - 0.05) sw.animName = swingAnimName(s, p, sw.shot, true);
+        else if (sw.animName !== 'smash' && sw.cy > SMASH_Y + 0.05 && Math.hypot(s.ball.pos.x - p.pos.x, s.ball.pos.z - p.pos.z) < 3) sw.animName = 'smash';
+      }
+    }
     if (live) {
       if (sw.serve) {
         if (!sw.contacted && sw.t >= TIMING.serveContact) doServe(sim, p, sw);
@@ -281,10 +290,11 @@ function predictContact(sim, p, sw) {
     const d = reachDist(p.pos, m);
     if (d <= REACH) {
       const closing = prevD !== null && d > prevD;
-      if (d <= 0.45 || ((closing || ts >= TIMING.winEnd - DT) && !(m.b === 0 && illegal))) { tc = ts; break; }
+      if (d <= 0.45 || ((closing || ts >= TIMING.winEnd - DT) && !(m.b === 0 && illegal))) { tc = ts; sw.cy = m.y; break; }
     }
     prevD = d;
   }
+  if (tc === null && sw.cy === undefined) sw.cy = clamp(b.pos.y, 0.25, 2.0);
   return clamp(tc === null ? Math.max(sw.t + DT, TIMING.winCenter) : tc, sw.t, 0.4);
 }
 
@@ -380,7 +390,7 @@ function contactHit(sim, p, sw, dmin) {
   const ctx = {
     P: { x: b.pos.x, y: b.pos.y, z: b.pos.z }, team: p.team, shot: sw.shot, aim: sw.aim, tx: sw.tx,
     power: sw.power, dupr: p.dupr, human: p.controller !== 'ai', stretch, tq, inSpeed,
-    moveSpeed: Math.hypot(p.vel.x, p.vel.z), fatigue: p.controller === 'ai' ? s.rally.hits : 0,
+    moveSpeed: Math.hypot(p.vel.x, p.vel.z), volley: isVolley, fatigue: p.controller === 'ai' ? s.rally.hits : 0,
   };
   let plan = null;
   if (Math.abs(p.pos.x) > 3.45 && Math.abs(p.pos.z) < 2.9 && Math.abs(b.pos.x) > COURT.postX + 0.05) {
@@ -401,7 +411,9 @@ function contactHit(sim, p, sw, dmin) {
   if (plan.shot === 'smash' && sw.animName !== 'smash') sw.animName = 'smash';
   else if (plan.shot !== 'smash' && sw.animName === 'smash') sw.animName = 'drive';
   const speed = Math.hypot(b.vel.x, b.vel.y, b.vel.z);
-  emit(sim, 'hit', { playerId: p.id, shot, side, power: plan.power, atp, isVolley, isServe: false, pos, speed });
+  sw.cy = pos.y;
+  emit(sim, 'hit', { playerId: p.id, shot, side, power: plan.power, atp, isVolley, isServe: false, pos, speed,
+    heightBand: heightBand(pos.y) });
 
   const remaining = s.rally.twoBounceRemaining;
   s.rally.twoBounceRemaining = Math.max(0, remaining - 1);
@@ -432,7 +444,7 @@ function doServe(sim, p, sw) {
   s.rally.twoBounceRemaining = 2;
   const speed = Math.hypot(b.vel.x, b.vel.y, b.vel.z);
   emit(sim, 'hit', { playerId: p.id, shot: 'serve', side: 'forehand', power: plan.power, atp: false,
-    isVolley: false, isServe: true, pos, speed });
+    isVolley: false, isServe: true, pos, speed, heightBand: heightBand(pos.y) });
   aiOnHit(sim, p, 'serve', false);
 }
 
@@ -604,6 +616,7 @@ function updateAnims(sim) {
     if (name !== a.name) { a.name = name; a.t = 0; } else a.t += DT;
     if (sw) a.t = sw.t;
     if (sw && sw.tc !== undefined) { a.tc = sw.tc; a.hit = sw.contacted; } else { delete a.tc; delete a.hit; }
+    if (sw && sw.cy !== undefined) a.cy = sw.cy; else delete a.cy;
     a.side = side; a.shot = shot;
 
     let em = 'neutral';

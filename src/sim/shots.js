@@ -154,7 +154,7 @@ export function planShot(c, rnd) {
   const dir = c.team === 0 ? -1 : 1; // z direction of the shot
   const ownDist = Math.abs(P.z);
   let kind = c.shot, sp = 0, spec, tx, depth, sg, farF = 0;
-  const hb = heightBlend(P.y);
+  const hb = c.isReturn ? heightBlend(1.0) : heightBlend(P.y);   // return of serve: a bounced serve is taken at a natural height
 
   if (c.shot === 'serve') {
     kind = c.serveType === 'drive' ? 'serveDrive' : 'serve';

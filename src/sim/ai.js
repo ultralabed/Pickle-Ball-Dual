@@ -273,7 +273,7 @@ function chooseShot(sim, p, mem, prof) {
   if (hb.over < 0.5 && hb.high > 0.2 && hits > 1 && r3 < prof.highAtk * Math.min(1, hb.high * 1.6)) {
     swing = 'drive';
     power = clamp(prof.highPow + (r4 - 0.5) * 0.1, 0.4, 1);
-  } else if (swing === 'drive' && hb.low > 0.15 && hb.over < 0.5) {
+  } else if (swing === 'drive' && hits > 1 && hb.low > 0.15 && hb.over < 0.5) {
     const keep = 1 - hb.low * (1 - prof.lowDrive);
     if (r3 >= keep) {
       swing = (ownZ > 3.6 || r4 < 0.35) ? 'drop' : 'dink';

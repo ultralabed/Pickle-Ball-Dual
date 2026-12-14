@@ -294,7 +294,7 @@ function predictContact(sim, p, sw) {
     }
     prevD = d;
   }
-  if (tc === null && sw.cy === undefined) sw.cy = clamp(b.pos.y, 0.25, 2.0);
+  if (tc === null) sw.cy = clamp(b.pos.y, 0.25, 2.0);   // no contact predicted: never keep a stale height
   return clamp(tc === null ? Math.max(sw.t + DT, TIMING.winCenter) : tc, sw.t, 0.4);
 }
 
@@ -389,7 +389,7 @@ function contactHit(sim, p, sw, dmin) {
   const side = sw.side;
   const ctx = {
     P: { x: b.pos.x, y: b.pos.y, z: b.pos.z }, team: p.team, shot: sw.shot, aim: sw.aim, tx: sw.tx,
-    power: sw.power, dupr: p.dupr, human: p.controller !== 'ai', stretch, tq, inSpeed,
+    power: sw.power, dupr: p.dupr, isReturn: s.rally.hits === 1, human: p.controller !== 'ai', stretch, tq, inSpeed,
     moveSpeed: Math.hypot(p.vel.x, p.vel.z), volley: isVolley, fatigue: p.controller === 'ai' ? s.rally.hits : 0,
   };
   let plan = null;

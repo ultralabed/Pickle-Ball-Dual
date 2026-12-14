@@ -423,7 +423,8 @@ export function createCharacter(def) {
   pad.group.position.y = -0.04; arms.r.wr.add(pad.group);
   const fist = new THREE.Group(); fist.position.y = 0.04; pad.group.add(fist); bones.fist = fist;
   const paddleFace = new THREE.Object3D(); paddleFace.position.y = -0.255; pad.group.add(paddleFace);   // sweet spot (contact point)
-  const holdBall = new THREE.Mesh(new THREE.SphereGeometry(0.037, 12, 8), new THREE.MeshStandardMaterial({ color: '#d7e83a', roughness: 0.5 }));
+  const holdMat = new THREE.MeshStandardMaterial({ color: '#d7e83a', roughness: 0.5 }); mats.push(holdMat);
+  const holdBall = new THREE.Mesh(new THREE.SphereGeometry(0.037, 12, 8), holdMat);
   holdBall.visible = false; holdBall.position.set(0.02, -0.1, -0.01); arms.l.wr.add(holdBall);
 
   const legs = {};
@@ -637,6 +638,7 @@ export function createCharacter(def) {
   function dispose() {
     root.traverse((o) => { if (o.geometry && !o.geometry.userData.shared) o.geometry.dispose(); });
     for (const m of uniqMats) { if (m.map) m.map.dispose(); m.dispose(); }
+    for (const o of [ring, ring && ring.userData.fill, blob]) if (o && o.material) o.material.dispose();   // not ghosted, so not in uniqMats
   }
 
   root.traverse((o) => { if (o.isMesh) o.frustumCulled = true; });

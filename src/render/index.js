@@ -52,7 +52,7 @@ export function createView(canvas, opts = {}) {
     let same = players.size === list.length;
     for (const id of ids) if (!players.has(id)) same = false;
     if (same) {
-      for (const p of list) { const r = players.get(p.id); if (r.handed !== p.handed || r.human !== (p.controller === 'human') || r.team !== p.team) same = false; }
+      for (const p of list) { const r = players.get(p.id); if (r.handed !== p.handed || r.human !== (p.controller === 'human') || r.team !== p.team || r.q !== quality) same = false; }
     }
     if (same) return;
     for (const r of players.values()) { scene.remove(r.ch.root); r.ch.dispose(); }
@@ -63,7 +63,7 @@ export function createView(canvas, opts = {}) {
       scene.add(ch.root);
       if (!anchorsDone) calibrateAnchors(ch);
       players.set(p.id, {
-        id: p.id, ch, handed: p.handed, human: humanRing, team: p.team, P: new Float32Array(NCH), last: new Float32Array(NCH), from: null,
+        id: p.id, ch, q: quality, handed: p.handed, human: humanRing, team: p.team, P: new Float32Array(NCH), last: new Float32Array(NCH), from: null,
         name: null, lastT: 0, phase: 0, speed: 0, fc: 0, lc: 0, facing: 0, ghost: 1, ghostT: 1, first: true,
       });
     }
@@ -71,9 +71,9 @@ export function createView(canvas, opts = {}) {
 
   // Measure, on the real character, where the paddle face is at the contact key of every low / mid / high stroke variant, so the
   // height blend (pose.js heightWeights) puts the paddle at the ball whatever the body proportions are.
-  let anchorsDone = false;
+  let anchorsDone = false, anchorH = 1;
   function calibrateAnchors(ch) {
-    anchorsDone = true;
+    anchorsDone = true; anchorH = (ch.look && ch.look.height) || 1;
     try {
       const P = new Float32Array(NCH), anch = {}, env = { lookAt: null, time: 0, dt: 0, emotion: 'neutral', animName: 'ready', animT: 0, ghost: 1 };
       const y = new THREE.Vector3();
@@ -121,7 +121,7 @@ export function createView(canvas, opts = {}) {
     if (a.cy === undefined) r.cyS = undefined;
     else if (r.cyS === undefined || a.t < r.lastT - 1e-4 || r.first || dt > 0.2) r.cyS = a.cy;
     else r.cyS += (a.cy - r.cyS) * damp(24, dt);
-    evalAnim(P, a.name, pt, a.side, { phase: r.phase, speed: Math.max(r.speed, 0.5), cy: r.cyS });
+    evalAnim(P, a.name, pt, a.side, { phase: r.phase, speed: Math.max(r.speed, 0.5), cy: r.cyS === undefined ? undefined : r.cyS * anchorH / ((r.ch.look && r.ch.look.height) || 1) });
     const weight = smoothstep(0.25, 1.4, r.speed) * (SWING_LEG_MIX[a.name] ?? 1);
     applyLegCycle(P, { phase: r.phase, speed: r.speed, fc: r.fc, lc: r.lc }, weight);
 
@@ -372,7 +372,7 @@ export function createView(canvas, opts = {}) {
     setCameraOverride(o) { camOverride = o; if (!o) camInit = false; },
     setQuality(q) {
       if (!QUALITY[q]) return;
-      quality = q; setCharacterQuality(q); court.setShadowSize(QUALITY[q].shadow); court.rebuildCrowd(QUALITY[q].crowd); court.setLowPower(q === 'low');
+      quality = q; setCharacterQuality(q); if (lastState && lastState.players) ensurePlayers(lastState.players); court.setShadowSize(QUALITY[q].shadow); court.rebuildCrowd(QUALITY[q].crowd); court.setLowPower(q === 'low');
       if (renderer.shadowMap.type !== QUALITY[q].shadowType) {
         renderer.shadowMap.type = QUALITY[q].shadowType;
         scene.traverse((o) => { const m = o.material; if (m) for (const x of [].concat(m)) x.needsUpdate = true; });   // shadow shaders differ per filter

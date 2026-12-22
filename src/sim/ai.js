@@ -4,18 +4,32 @@ import { COURT } from './constants.js';
 import { predictPath } from './physics.js';
 import { nextRand, nextGauss } from './rng.js';
 import { clamp, sideSign, level, maxSpeed } from './util.js';
+import { styleProf, TARGET } from './styles.js';
 import { heightBlend } from './height.js';
 
 export const PROF = {
   3: { react: 0.45, timeSD: 0.05, volleyNear: 0.2, volleyFar: 0.04, smash: 0.45, kMistake: 0.12, third: 0.15,
-       lob3: 0.15, dropVsNet: 0.2, lobP: 0.15, driveBack: 0.65, dinkP: 0.45, speedUp: 0.5, serveDrive: 0.1, atp: 0, lowDrive: 0.55, highAtk: 0.6, highPow: 0.65 },
+       lob3: 0.15, dropVsNet: 0.2, lobP: 0.15, driveBack: 0.65, dinkP: 0.45, speedUp: 0.5, serveDrive: 0.1, atp: 0, lowDrive: 0.55, highAtk: 0.6, highPow: 0.65, slop: 0.4, fade: 0.05, rsd: 0.1 },
   4: { react: 0.30, timeSD: 0.03, volleyNear: 0.5, volleyFar: 0.1, smash: 0.7, kMistake: 0.03, third: 0.5,
-       lob3: 0.08, dropVsNet: 0.55, lobP: 0.08, driveBack: 0.45, dinkP: 0.75, speedUp: 0.2, serveDrive: 0.2, atp: 0, lowDrive: 0.2, highAtk: 0.85, highPow: 0.78 },
+       lob3: 0.08, dropVsNet: 0.55, lobP: 0.08, driveBack: 0.45, dinkP: 0.75, speedUp: 0.2, serveDrive: 0.2, atp: 0, lowDrive: 0.2, highAtk: 0.85, highPow: 0.78, slop: 0.18, fade: 0.02, rsd: 0.06 },
   5: { react: 0.20, timeSD: 0.018, volleyNear: 0.65, volleyFar: 0.15, smash: 0.85, kMistake: 0, third: 0.85,
-       lob3: 0.03, dropVsNet: 0.8, lobP: 0.1, driveBack: 0.3, dinkP: 0.78, speedUp: 0.45, serveDrive: 0.4, atp: 0.35, lowDrive: 0.07, highAtk: 0.95, highPow: 0.88 },
+       lob3: 0.03, dropVsNet: 0.8, lobP: 0.1, driveBack: 0.3, dinkP: 0.78, speedUp: 0.45, serveDrive: 0.4, atp: 0.35, lowDrive: 0.07, highAtk: 0.95, highPow: 0.88, slop: 0.1, fade: 0.005, rsd: 0.03 },
   6: { react: 0.12, timeSD: 0.008, volleyNear: 0.8, volleyFar: 0.25, smash: 0.95, kMistake: 0, third: 0.88,
-       lob3: 0.02, dropVsNet: 0.85, lobP: 0.1, driveBack: 0.25, dinkP: 0.8, speedUp: 0.55, serveDrive: 0.55, atp: 1, lowDrive: 0.04, highAtk: 0.98, highPow: 0.92 },
+       lob3: 0.02, dropVsNet: 0.85, lobP: 0.1, driveBack: 0.25, dinkP: 0.8, speedUp: 0.55, serveDrive: 0.55, atp: 1, lowDrive: 0.04, highAtk: 0.98, highPow: 0.92, slop: 0.06, fade: 0.002, rsd: 0.015 },
 };
+// Interpolated (and style-adjusted) profile for a player; cached per dupr+style.
+const profCache = new Map();
+export function profFor(p) {
+  const d = clamp(p.dupr, 3, 6), key = d + '|' + (p.style || '');
+  let r = profCache.get(key);
+  if (r) return r;
+  const lo = Math.min(5, Math.floor(d)), t = d - lo, A = PROF[lo], B = PROF[lo + 1];
+  r = {};
+  for (const k of Object.keys(A)) r[k] = A[k] + (B[k] - A[k]) * t;
+  r = styleProf(r, p.style, d);
+  profCache.set(key, r);
+  return r;
+}
 // lowDrive: chance a drive picked by the base logic is still played at a very low ball (the rest become dink / drop).
 // highAtk / highPow: chance of attacking a high ball (shoulder height and above) and the drive power used.
 
@@ -56,7 +70,7 @@ function idleDepthMode(s, p) {
   return I.teamDepth[p.team];
 }
 
-function idleTarget(s, p) {
+function idleTarget(s, p, mem, prof) {
   const I = s.internal, ball = s.ball.pos;
   const sg = sideSign(p.team);
   const mate = s.players.find((q) => q.team === p.team && q.id !== p.id);
@@ -78,6 +92,12 @@ function idleTarget(s, p) {
       x = left ? c - 1.5 : c + 1.5;
     }
   }
+  // positioning mistakes (mostly 3.0): a per-rally wobble in x, and hanging back / arriving late at the kitchen line
+  if (mem && prof.slop > 0.05 && !(mate && mate.controller !== 'ai')) {
+    if (mem.slopSeq !== I.hitSeq) { mem.slopSeq = I.hitSeq; mem.sx = nextGauss(I) * prof.slop; mem.sz = Math.abs(nextGauss(I)) * prof.slop * 0.8; }
+    x = clamp(x + mem.sx, -2.9, 2.9);
+    if (Math.abs(z) < 4) z += sg * mem.sz;
+  }
   // momentum rule: stay out of the kitchen right after a volley
   const lv = I.lastVolley[p.id];
   if (lv !== undefined && s.time - lv < 0.8 && Math.abs(z) < K + 0.25) z = sg * (K + 0.25);
@@ -93,7 +113,7 @@ function decideClaim(s, p, pick, stand) {
   let best = -1, bc = 1e9;
   const human = mates.find((q) => q.controller !== 'ai');
   for (const q of mates) {
-    const pr = PROF[level(q.dupr)];
+    const pr = profFor(q);
     const dist = Math.hypot(q.pos.x - stand.x, q.pos.z - stand.z);
     let cost = dist / maxSpeed(q) + (q.controller === 'ai' ? pr.react : 0.25);
     const rightness = (pick.x - q.pos.x) * (q.team === 0 ? 1 : -1);
@@ -184,6 +204,15 @@ function plan(sim, p, mem, prof) {
   mem.bounced = pick.b >= 1;
   mem.stand = stand;
   mem.jit = nextGauss(I) * prof.timeSD;
+  // unforced error: a misjudged ball (scales with level, long rallies and fast balls) -> stands a bit off and swings a touch late
+  const bsp = Math.hypot(b.vel.x, b.vel.y, b.vel.z);
+  const pressure = 1 + Math.min(2, s.rally.hits / 12) + Math.max(0, bsp - 12) / 10;
+  if (nextRand(I) < prof.fade * pressure) {
+    const a = nextRand(I) * 2 * Math.PI, m = 0.5 + 0.5 * nextRand(I);
+    mem.stand = { x: stand.x + Math.cos(a) * m, z: stand.z + Math.sin(a) * m * 0.6 };
+    mem.jit += 0.05 + 0.05 * nextRand(I);
+    mem.faded = true;
+  }
 }
 
 // Is the human-controlled teammate going for this contact point (swinging, standing on it, or running at it)?
@@ -215,6 +244,14 @@ function reconsiderClaim(s, p, mem) {
 function pickTx(s, I, p, L, swing, ownZ) {
   const opps = s.players.filter((q) => q.team !== p.team);
   const avg = opps.reduce((a, q) => a + q.pos.x, 0) / opps.length;
+  const tend = TARGET[p.style];
+  if (tend && L >= 4) {
+    const r0 = nextRand(I);
+    const near = opps.reduce((a, q) => (Math.abs(q.pos.x - s.ball.pos.x) < Math.abs(a.pos.x - s.ball.pos.x) ? q : a), opps[0]);
+    if (swing === 'drive' && r0 < tend.body) return near.pos.x;
+    if ((swing === 'dink' || swing === 'drop') && r0 < tend.corner) return (avg > 0 ? -1 : 1) * 2.6;
+    if (swing === 'lob' && r0 < tend.wide) return (avg > 0 ? -1 : 1) * 2.4;
+  }
   if (L === 3) return (nextRand(I) - 0.5) * 2.4;
   let open = clamp(-avg * 1.2, -2.2, 2.2);
   if (Math.abs(avg) < 0.3) open = (nextRand(I) < 0.5 ? -1 : 1) * 1.4;
@@ -291,7 +328,7 @@ export function aiInput(sim, p) {
   const s = sim.state, I = s.internal;
   let mem = I.ai[p.id];
   if (!mem) mem = I.ai[p.id] = { seq: -1 };
-  const prof = PROF[level(p.dupr)];
+  const prof = profFor(p);
   const L = level(p.dupr);
   const inp = { mx: 0, mz: 0, swing: null, power: 0.5, aim: 0 };
   const phase = s.phase;
@@ -312,7 +349,9 @@ export function aiInput(sim, p) {
   if (incoming) {
     if (mem.seq !== I.hitSeq) {
       mem.seq = I.hitSeq; mem.planned = false; mem.claim = false; mem.swung = false;
-      mem.noticeAt = s.time + prof.react * (0.85 + 0.3 * nextRand(I));
+      // reaction delay: base +-15 %, plus a skew-late jitter that is bigger for weaker players and for fast incoming balls
+      const bs = Math.hypot(s.ball.vel.x, s.ball.vel.y, s.ball.vel.z);
+      mem.noticeAt = s.time + prof.react * (0.85 + 0.3 * nextRand(I)) + Math.abs(nextGauss(I)) * prof.rsd * (1 + Math.max(0, bs - 10) / 12);
     }
     if (!mem.planned && s.time >= mem.noticeAt) plan(sim, p, mem, prof);
     if (mem.planned && !mem.claim && mem.alt) reconsiderClaim(s, p, mem);
@@ -332,7 +371,7 @@ export function aiInput(sim, p) {
       return inp;
     }
   }
-  const t = (incoming && mem.planned && mem.dodge) ? mem.dodge : idleTarget(s, p);
+  const t = (incoming && mem.planned && mem.dodge) ? mem.dodge : idleTarget(s, p, mem, prof);
   moveToward(p, t, inp);
   return inp;
 }

@@ -7,10 +7,15 @@ export function level(dupr) {
   return Math.min(6, Math.max(3, Math.round(dupr)));
 }
 
-const AI_SPEED = { 3: 3.5, 4: 4.2, 5: 4.9, 6: 5.6 };
+const AI_SPEED = { 3: 4.0, 4: 4.3, 5: 4.7, 6: 5.1 };
 export const HUMAN_SPEED = 4.6;
+export function lerpLevel(table, dupr) {
+  const d = clamp(dupr, 3, 6);
+  const lo = Math.min(5, Math.floor(d)), t = d - lo;
+  return table[lo] + (table[lo + 1] - table[lo]) * t;
+}
 export function maxSpeed(p) {
-  return p.controller === 'ai' ? AI_SPEED[level(p.dupr)] : HUMAN_SPEED;
+  return p.controller === 'ai' ? lerpLevel(AI_SPEED, p.dupr) : HUMAN_SPEED;
 }
 
 // world x-sign of a team's half ('R' / 'L')

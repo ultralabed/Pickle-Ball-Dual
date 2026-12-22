@@ -42,14 +42,14 @@ function textTexture(text, color) {
   const t = canvasTexture(c); textCache.set(key, t); return t;
 }
 
-export function createEffects(scene, quality) {
+export function createEffects(scene, quality) {   // (quality is re-read by fx.setQuality)
   const root = new THREE.Group(); scene.add(root);
   const fx = { root };
 
   // ---- ball
   const ballMat = new THREE.MeshStandardMaterial({ map: ballTexture(), roughness: 0.45, emissive: '#6a7a10', emissiveIntensity: 0.45 });
   const ball = new THREE.Mesh(new THREE.SphereGeometry(BALL_R * BALL_VIS, 20, 14), ballMat);
-  ball.castShadow = true; root.add(ball);
+  ball.castShadow = quality !== 'low'; root.add(ball);   // (low: the blob under the ball is enough, and the shadow pass is the priciest part)
   const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: radialTexture('rgba(255,255,170,0.9)'), transparent: true, opacity: 0.35, depthWrite: false, blending: THREE.AdditiveBlending }));
   glow.scale.setScalar(0.34); ball.add(glow);
   const blob = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: radialTexture('rgba(0,0,0,0.75)'), transparent: true, depthWrite: false, opacity: 0.6 }));
@@ -72,22 +72,44 @@ export function createEffects(scene, quality) {
   const lring = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.9), new THREE.MeshBasicMaterial({ map: ringTexture(), color: '#fff36b', transparent: true, depthWrite: false, opacity: 0.9, blending: THREE.AdditiveBlending }));
   lring.rotation.x = -Math.PI / 2; lring.position.y = 0.02; lring.renderOrder = 2; lring.visible = false; root.add(lring);
 
-  // ---- sprite pool
+  // ---- particle pool: ONE instanced billboard draw call for every spark / dust / confetti particle (was one Sprite + material each).
+  // Premultiplied output: additive particles write alpha 0 (pure add), normal ones alpha = coverage, both through one CustomBlending.
   const dotTex = radialTexture('rgba(255,255,255,1)');
-  const POOL = quality === 'low' ? 70 : 140;
+  const POOL_MAX = 140;
+  let POOL = quality === 'low' ? 70 : POOL_MAX;
   const parts = [];
-  for (let i = 0; i < POOL; i++) {
-    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: dotTex, transparent: true, depthWrite: false }));
-    s.visible = false; root.add(s);
-    parts.push({ s, live: false, v: new THREE.Vector3(), life: 0, max: 1, g: 0, grow: 0, size: 0.1, a0: 1, drag: 0 });
-  }
+  for (let i = 0; i < POOL_MAX; i++) parts.push({ live: false, pos: new THREE.Vector3(), v: new THREE.Vector3(), color: new THREE.Color(), life: 0, max: 1, g: 0, grow: 0, size: 0.1, a0: 1, drag: 0, add: false, rot: 0, op: 0, sz: 0 });
+  const pPos = new Float32Array(POOL_MAX * 3), pCol = new Float32Array(POOL_MAX * 4), pSR = new Float32Array(POOL_MAX * 3);
+  const pgeo = new THREE.InstancedBufferGeometry();
+  { const q = new THREE.PlaneGeometry(1, 1); pgeo.index = q.index; pgeo.setAttribute('position', q.attributes.position); pgeo.setAttribute('uv', q.attributes.uv); }
+  const aPos = new THREE.InstancedBufferAttribute(pPos, 3).setUsage(THREE.DynamicDrawUsage), aCol = new THREE.InstancedBufferAttribute(pCol, 4).setUsage(THREE.DynamicDrawUsage), aSR = new THREE.InstancedBufferAttribute(pSR, 3).setUsage(THREE.DynamicDrawUsage);
+  pgeo.setAttribute('aPos', aPos); pgeo.setAttribute('aCol', aCol); pgeo.setAttribute('aSR', aSR);
+  pgeo.instanceCount = 0;
+  const pmat = new THREE.ShaderMaterial({
+    uniforms: { map: { value: dotTex } }, transparent: true, depthWrite: false, fog: false,
+    blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+    vertexShader: `attribute vec3 aPos; attribute vec4 aCol; attribute vec3 aSR; varying vec2 vUv; varying vec4 vCol; varying float vAdd;
+      void main(){ vUv = uv; vCol = aCol; vAdd = aSR.z;
+        vec4 mv = modelViewMatrix * vec4(aPos, 1.0);
+        float c = cos(aSR.y), s = sin(aSR.y);
+        mv.xy += vec2(c * position.x - s * position.y, s * position.x + c * position.y) * aSR.x;
+        gl_Position = projectionMatrix * mv; }`,
+    fragmentShader: `uniform sampler2D map; varying vec2 vUv; varying vec4 vCol; varying float vAdd;
+      void main(){ vec4 t = texture2D(map, vUv); float a = t.a * vCol.a;
+        gl_FragColor = vec4(vCol.rgb * t.rgb, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+        gl_FragColor = vec4(gl_FragColor.rgb * a, a * (1.0 - vAdd)); }`,
+  });
+  const pmesh = new THREE.Mesh(pgeo, pmat); pmesh.frustumCulled = false; pmesh.renderOrder = 4; root.add(pmesh);   // (always "visible" so its program compiles up front)
+  const colCache = new Map();
+  const colorOf = (c) => { let k = colCache.get(c); if (!k) colCache.set(c, k = new THREE.Color(c)); return k; };
   let pcur = 0;
   function spawn(pos, vel, o) {
     const p = parts[pcur]; pcur = (pcur + 1) % POOL;
-    p.live = true; p.s.visible = true; p.s.position.copy(pos); p.v.copy(vel);
+    p.live = true; p.pos.copy(pos); p.v.copy(vel);
     p.life = p.max = o.life; p.g = o.g ?? 0; p.grow = o.grow ?? 0; p.size = o.size; p.a0 = o.a ?? 1; p.drag = o.drag ?? 0;
-    p.s.material.color.set(o.color); p.s.material.blending = o.add ? THREE.AdditiveBlending : THREE.NormalBlending;
-    p.s.material.opacity = p.a0; p.s.scale.setScalar(o.size); p.s.material.rotation = o.rot ?? 0;
+    p.color.copy(colorOf(o.color)); p.add = !!o.add; p.rot = o.rot ?? 0; p.op = p.a0; p.sz = o.size;
     return p;
   }
   // text sprites
@@ -192,17 +214,27 @@ export function createEffects(scene, quality) {
   fx.text = floatText;
 
   fx.update = (dt, camera) => {
-    for (const p of parts) {
+    let n = 0;
+    for (let i = 0; i < POOL_MAX; i++) {
+      const p = parts[i];
       if (!p.live) continue;
       p.life -= dt;
-      if (p.life <= 0) { p.live = false; p.s.visible = false; continue; }
+      if (p.life <= 0) { p.live = false; continue; }
       const k = p.life / p.max;
       p.v.y -= p.g * dt; if (p.drag) p.v.multiplyScalar(Math.max(0, 1 - p.drag * dt));
-      p.s.position.addScaledVector(p.v, dt);
-      if (p.s.position.y < 0.02 && p.g > 0) { p.s.position.y = 0.02; p.v.y *= -0.3; p.v.x *= 0.7; p.v.z *= 0.7; }
-      p.s.material.opacity = p.a0 * Math.min(1, k * 1.8);
-      p.s.scale.setScalar(p.size + p.grow * (1 - k) * p.size);
+      p.pos.addScaledVector(p.v, dt);
+      if (p.pos.y < 0.02 && p.g > 0) { p.pos.y = 0.02; p.v.y *= -0.3; p.v.x *= 0.7; p.v.z *= 0.7; }
+      p.op = p.a0 * Math.min(1, k * 1.8);
+      p.sz = p.size + p.grow * (1 - k) * p.size;
+      const o3 = n * 3, o4 = n * 4;
+      pPos[o3] = p.pos.x; pPos[o3 + 1] = p.pos.y; pPos[o3 + 2] = p.pos.z;
+      pCol[o4] = p.color.r; pCol[o4 + 1] = p.color.g; pCol[o4 + 2] = p.color.b; pCol[o4 + 3] = p.op;
+      pSR[o3] = p.sz; pSR[o3 + 1] = p.rot; pSR[o3 + 2] = p.add ? 1 : 0;
+      n++;
     }
+    pgeo.instanceCount = n;
+    if (n || fx._pn) { aPos.needsUpdate = aCol.needsUpdate = aSR.needsUpdate = true; }
+    fx._pn = n;
     for (let i = texts.length - 1; i >= 0; i--) {
       const t = texts[i]; t.t += dt;
       const u = t.t / t.life;
@@ -215,6 +247,8 @@ export function createEffects(scene, quality) {
       t.sp.material.opacity = u > 0.7 ? 1 - (u - 0.7) / 0.3 : 1;
     }
   };
-  fx.clear = () => { for (const p of parts) { p.live = false; p.s.visible = false; } hist.length = 0; };
+  fx.clear = () => { for (const p of parts) p.live = false; pgeo.instanceCount = 0; hist.length = 0; };
+  fx.setQuality = (q) => { quality = q; POOL = q === 'low' ? 70 : POOL_MAX; pcur %= POOL; ball.castShadow = q !== 'low'; };
+  fx.liveParticles = () => fx._pn | 0;
   return fx;
 }

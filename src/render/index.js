@@ -1,18 +1,18 @@
 // View: Three.js renderer for the pickleball sim. Reads state + events, never mutates them.
 import * as THREE from 'three';
 import { buildCourt } from './court.js';
-import { createCharacter, setCharacterQuality } from './character.js';
+import { createCharacter, setCharacterQuality, HIP_H, ANK } from './character.js';
 import { createEffects } from './effects.js';
-import { evalAnim, applyLegCycle, warpSwingTime, NCH, ANIM_DURATION, C, STROKE_NAMES, POSE_CONTACT, evalVariant, setStrokeAnchors } from './pose.js';
+import { evalAnim, applyLegCycle, splitStepPose, gaitParams, warpSwingTime, NCH, ANIM_DURATION, C, STROKE_NAMES, POSE_CONTACT, evalVariant, setStrokeAnchors } from './pose.js';
 const C_hipsDY = C.hipsDY, C_rootY = C.rootY;
 import { clamp, damp, lerp, smoothstep, angleDiff } from './util.js';
 
 // low = genuinely cheap (phones): 512 px shadow map with plain PCF, ~15 % of the crowd (animated at a lower rate), small particle pool,
 // pixel ratio 1 and (decided at context creation, see opts.antialias) no multisampling.
 const QUALITY = {
-  high: { shadow: 2048, pr: 1.5, crowd: 'high', shadowType: THREE.PCFSoftShadowMap },
-  medium: { shadow: 1024, pr: 1.25, crowd: 'medium', shadowType: THREE.PCFSoftShadowMap },
-  low: { shadow: 512, pr: 1, crowd: 'low', shadowType: THREE.PCFShadowMap },
+  high: { shadow: 2048, pr: 1.5, crowd: 'high', shadowType: THREE.PCFSoftShadowMap, shadowEvery: 1 },
+  medium: { shadow: 1024, pr: 1.25, crowd: 'medium', shadowType: THREE.PCFSoftShadowMap, shadowEvery: 1 },
+  low: { shadow: 512, pr: 1, crowd: 'low', shadowType: THREE.PCFShadowMap, shadowEvery: 2 },   // shadowEvery: the shadow map is redrawn every Nth frame (players move slowly relative to 60 fps)
 };
 const FAULT_TEXT = { out: 'OUT!', net: 'NET!', doubleBounce: '2 BOUNCES!', kitchen: 'KITCHEN!', twoBounceRule: 'TWO-BOUNCE!', serveShort: 'SHORT!', serveWrongCourt: 'WRONG COURT!', bodyHit: 'BODY HIT!' };
 const SWING_LEG_MIX = { drive: 0.4, drop: 0.35, dink: 0.3, lob: 0.35, volley: 0.45, smash: 0.12, serve: 0.15, serveReady: 0.3, celebrate: 0.1, dejected: 0.25, ready: 1, run: 1, idle: 1 };
@@ -37,6 +37,11 @@ export function createView(canvas, opts = {}) {
   court.setLowPower(quality === 'low');
   const fx = createEffects(scene, quality);
   court.sun.shadow.mapSize.set(QUALITY[quality].shadow, QUALITY[quality].shadow);
+  // Adaptive-quality knobs driven by the frame-time governor (src/render/governor.js): pr scales the pixel ratio, shadow is 'full' | 'half' | 'off'.
+  const adapt = { pr: 1, shadow: 'full' };
+  let shadowFrame = 0, shadowOn = true;
+  const PR_FLOOR = 0.5;
+  function shadowEvery() { const e = QUALITY[quality].shadowEvery; return adapt.shadow === 'off' ? 0 : adapt.shadow === 'half' ? Math.min(4, e * 2) : e; }
 
   const players = new Map(); // id -> record
   let config = null;
@@ -94,7 +99,49 @@ export function createView(canvas, opts = {}) {
     } catch (e) { /* keep the defaults */ }
   }
 
-  function poseOne(r, st, dt) {
+  // Split-step: when an opponent starts a swing (or serve) this player, if not busy, does a small hop that lands as the ball is struck.
+  const SWING_ANIMS = new Set(['drive', 'drop', 'dink', 'lob', 'volley', 'smash', 'serve']);
+  function splitStep(r, st, a, dt, state) {
+    if (state && !r.first && dt < 0.2 && r.speed < 2.2 && (a.name === 'ready' || a.name === 'run' || a.name === 'idle')) {
+      for (const o of state.players) {
+        if (o.team === st.team) continue;
+        const oa = o.anim, prev = r.oppSeen ? r.oppSeen[o.id] : undefined;
+        const sw = oa && SWING_ANIMS.has(oa.name);
+        if (sw && (!prev || prev.name !== oa.name || oa.t < prev.t - 1e-4) && oa.t < 0.12 && !(r.split && clockT - r.split.t0 < 0.5)) {
+          const rem = oa.tc !== undefined ? oa.tc - oa.t : (oa.name === 'serve' ? 0.2 : 0.18) - oa.t;
+          r.split = { t0: clockT, land: clamp(rem + 0.01, 0.1, 0.45) };
+        }
+        (r.oppSeen || (r.oppSeen = {}))[o.id] = sw ? { name: oa.name, t: oa.t } : null;
+      }
+    }
+    if (r.split && !(a.name === 'ready' || a.name === 'run' || a.name === 'idle')) r.split = null;
+    if (r.split) {
+      const tau = clockT - r.split.t0;
+      if (!splitStepPose(r.P, tau, r.split.land)) r.split = null;
+    }
+  }
+
+  // The legs hang from the pelvis, so a pelvis pitch would swing the feet. Foot targets are authored in the upright frame (where the foot
+  // really stands): convert them into the tilted pelvis frame before the leg IK sees them.
+  const _Pc = new Float32Array(NCH);
+  function applyPose(ch, P, env) {
+    _Pc.set(P);
+    const tp = P[C.hipsPitch], ty = P[C.hipsYaw] * 0.5, tr = P[C.hipsRoll];     // (the leg already cancels half of the pelvis yaw)
+    if (tp || ty || tr) {
+      const hipY = HIP_H - P[C.hipsDY] - ANK;
+      const cy = Math.cos(ty), sy = Math.sin(ty), cp = Math.cos(tp), sp = Math.sin(tp), cr = Math.cos(tr), sr = Math.sin(tr);
+      for (const [F, L, O, sx] of [[C.rFootF, C.rFootL, C.rFootOut, 1], [C.lFootF, C.lFootL, C.lFootOut, -1]]) {
+        let X = sx * (0.088 + P[O]), Y = -(hipY - P[L]), Z = -P[F];
+        let x = X * cy - Z * sy, z = X * sy + Z * cy; X = x; Z = z;            // undo yaw
+        let y = Y * cp + Z * sp; z = -Y * sp + Z * cp; Y = y; Z = z;           // undo pitch
+        x = X * cr + Y * sr; y = -X * sr + Y * cr; X = x; Y = y;               // undo roll
+        _Pc[F] = -Z; _Pc[L] = hipY + Y; _Pc[O] = sx * X - 0.088;
+      }
+    }
+    ch.apply(_Pc, env);
+  }
+
+  function poseOne(r, st, dt, state) {
     const a = st.anim || { name: 'ready', t: 0, side: 'forehand' };
     const ch = r.ch;
     const vx = st.vel ? st.vel.x : 0, vz = st.vel ? st.vel.z : 0;
@@ -106,12 +153,18 @@ export function createView(canvas, opts = {}) {
     const fx_ = Math.sin(f), fz_ = -Math.cos(f), rx = Math.cos(f), rz = Math.sin(f);
     const k = r.first ? 1 : damp(16, dt);
     r.speed += (sp - r.speed) * k;
+    const kd = r.first ? 1 : damp(40, dt);
     if (sp > 0.25) {
       const fc = (vx * fx_ + vz * fz_) / sp, lc = (vx * rx + vz * rz) / sp;
-      r.fc += (fc - r.fc) * k; r.lc += (lc - r.lc) * k;
+      r.fc += (fc - r.fc) * kd; r.lc += (lc - r.lc) * kd;
     } else { r.fc *= 1 - k; r.lc *= 1 - k; }
-    const freq = clamp(0.8 + r.speed * 0.55, 1, 3.4);
-    r.phase += Math.PI * 2 * freq * Math.min(dt, 0.05);
+    r.gs = sp;       // raw ground speed drives the stride geometry (the foot must sweep back at exactly this speed)
+    // gait phase advances with the ground distance actually covered (cycle length D from the gait geometry), so the planted
+    // foot's world position stays put: no skating whatever the speed or direction
+    let ds = r.lastPos ? Math.hypot(st.pos.x - r.lastPos.x, st.pos.z - r.lastPos.z) : 0;
+    if (ds > 0.6 || dt > 0.2) ds = 0;
+    r.lastPos = { x: st.pos.x, z: st.pos.z };
+    r.phase += Math.PI * 2 * ds / gaitParams(Math.max(r.gs, 0.3), r.fc, r.lc).D;
 
     const P = r.P;
     // key the contact pose to the sim's (predicted / actual) contact time so the paddle meets the ball
@@ -121,14 +174,16 @@ export function createView(canvas, opts = {}) {
     if (a.cy === undefined) r.cyS = undefined;
     else if (r.cyS === undefined || a.t < r.lastT - 1e-4 || r.first || dt > 0.2) r.cyS = a.cy;
     else r.cyS += (a.cy - r.cyS) * damp(24, dt);
-    evalAnim(P, a.name, pt, a.side, { phase: r.phase, speed: Math.max(r.speed, 0.5), cy: r.cyS === undefined ? undefined : r.cyS * anchorH / ((r.ch.look && r.ch.look.height) || 1) });
-    const weight = smoothstep(0.25, 1.4, r.speed) * (SWING_LEG_MIX[a.name] ?? 1);
-    applyLegCycle(P, { phase: r.phase, speed: r.speed, fc: r.fc, lc: r.lc }, weight);
+    evalAnim(P, a.name, pt, a.side, { phase: r.phase, speed: Math.max(r.speed, 0.5), fc: r.fc, lc: r.lc, cy: r.cyS === undefined ? undefined : r.cyS * anchorH / ((r.ch.look && r.ch.look.height) || 1) });
+    const weight = smoothstep(0.2, 1.5, r.speed) * (SWING_LEG_MIX[a.name] ?? 1);
+    applyLegCycle(P, { phase: r.phase, speed: Math.max(r.gs, 0.3), fc: r.fc, lc: r.lc }, weight);
+    splitStep(r, st, a, dt, state);
 
     // crossfade from the previous final pose when the animation changes (or restarts)
+    const LOCO = (n) => n === 'ready' || n === 'run';
     if (r.name !== a.name || a.t < r.lastT - 1e-4) {
-      if (!r.first) r.from = r.last.slice();
-      r.blendDur = (a.name === 'ready' || a.name === 'run' || a.name === 'idle') ? 0.18 : (a.name === 'celebrate' || a.name === 'dejected') ? 0.22 : 0.1;
+      if (!r.first && !(LOCO(r.name) && LOCO(a.name))) r.from = r.last.slice();   // ready <-> run is one continuous blend
+      r.blendDur = (a.name === 'ready' || a.name === 'run' || a.name === 'idle') ? 0.2 : (a.name === 'celebrate' || a.name === 'dejected') ? 0.24 : a.name === 'serveReady' ? 0.3 : 0.1;
     }
     r.name = a.name; r.lastT = a.t;
     if (r.from) {
@@ -168,11 +223,17 @@ export function createView(canvas, opts = {}) {
     // trims the last few centimetres.
     // (smash / serve have a single authored contact height, so they keep the full crouch / rise compensation)
     const full = a.name === 'smash' || a.name === 'serve';
-    if (dy < 0) r.P[C_hipsDY] += Math.min(full ? 0.42 : 0.16, -dy * (full ? 0.75 : 0.4)) * k;
-    else r.P[C_rootY] += Math.min(full ? 0.35 : 0.14, dy * (full ? 0.6 : 0.4)) * k;
+    if (dy < 0) {
+      // crouch to reach a lower ball, but never past a lunge depth (hips >= ~0.6 m, knees well off the court): the rest is a hip hinge
+      const want = Math.min(full ? 0.42 : 0.16, -dy * (full ? 0.75 : 0.4)) * k;
+      const room = full ? 9 : Math.max(0, 0.32 - r.P[C_hipsDY]);
+      const c = Math.min(want, room);
+      r.P[C_hipsDY] += c;
+      if (!full && want > c) { const h = Math.min(0.55, (want - c) * 3.2); r.P[C.spPitch] -= h; r.P[C.hdPitch] += h * 0.7; }
+    } else r.P[C_rootY] += Math.min(full ? 0.35 : 0.14, dy * (full ? 0.6 : 0.4)) * k;
     ch.root.position.x += dx * k; ch.root.position.z += dz * k;
     r.snap = k;
-    ch.apply(r.P, { ...env, dt: 0 });
+    applyPose(ch, r.P, { ...env, dt: 0 });
   }
 
   // ------------------------------------------------------------ cameras
@@ -255,7 +316,7 @@ export function createView(canvas, opts = {}) {
   }
 
   // ------------------------------------------------------------ API
-  const _pt = new THREE.Vector3(), _look = new THREE.Vector3();
+  const _pt = new THREE.Vector3(), _look = new THREE.Vector3(), _lk = new THREE.Vector3();
   const _hd = new THREE.Vector3(), _ft = new THREE.Vector3(), _sd = new THREE.Vector3(), _c0 = new THREE.Vector3(), _bp = new THREE.Vector3();
   const view = {
     renderer, scene, camera, _players: players,
@@ -276,7 +337,7 @@ export function createView(canvas, opts = {}) {
       for (const st of state.players) {
         const r = players.get(st.id);
         if (!r) continue;
-        const a = poseOne(r, st, dt);
+        const a = poseOne(r, st, dt, state);
         const ch = r.ch;
         ch.root.position.set(st.pos.x, 0, st.pos.z);
         ch.root.rotation.y = -r.facing;
@@ -295,8 +356,17 @@ export function createView(canvas, opts = {}) {
         }
         r.ghostT = gt; r.ghost += (gt - r.ghost) * damp(12, dt);
         if (r.ghost > 0.995) r.ghost = 1;
-        const env = { lookAt: ballVisible ? _look : null, time: state.time || 0, dt, emotion: st.emotion, animName: a.name, animT: a.t, ghost: r.ghost };
-        ch.apply(r.P, env);
+        // eyes: lead the ball slightly (cancels the head's smoothing lag); right at the player's own contact keep looking at the
+        // contact point for a moment instead of whipping after the ball
+        let lookAt = null;
+        if (ballVisible) {
+          lookAt = _lk.copy(_look);
+          const bv = ball.vel;
+          if (bv && !(a.hit && a.t - a.tc < 0.16 && r.contactPos)) lookAt.set(_look.x + bv.x * 0.04, _look.y + bv.y * 0.04, _look.z + bv.z * 0.04);
+          else if (r.contactPos && a.hit && a.t - a.tc < 0.16) lookAt.copy(r.contactPos);
+        }
+        const env = { lookAt, time: state.time || 0, dt, emotion: st.emotion, animName: a.name, animT: a.t, ghost: r.ghost };
+        applyPose(ch, r.P, env);
         snapPaddle(r, st, a, ball, state, env);
         if (ch.ring) {
           // timing cue: 0 idle (yellow) · 1 ball approaching (amber, wider) · 2 swing NOW (green, pulsing) · 3 swing would be a fault (red)
@@ -372,7 +442,7 @@ export function createView(canvas, opts = {}) {
     setCameraOverride(o) { camOverride = o; if (!o) camInit = false; },
     setQuality(q) {
       if (!QUALITY[q]) return;
-      quality = q; setCharacterQuality(q); if (lastState && lastState.players) ensurePlayers(lastState.players); court.setShadowSize(QUALITY[q].shadow); court.rebuildCrowd(QUALITY[q].crowd); court.setLowPower(q === 'low');
+      quality = q; setCharacterQuality(q); if (lastState && lastState.players) ensurePlayers(lastState.players); court.setShadowSize(QUALITY[q].shadow); court.rebuildCrowd(QUALITY[q].crowd); court.setLowPower(q === 'low'); fx.setQuality(q);
       if (renderer.shadowMap.type !== QUALITY[q].shadowType) {
         renderer.shadowMap.type = QUALITY[q].shadowType;
         scene.traverse((o) => { const m = o.material; if (m) for (const x of [].concat(m)) x.needsUpdate = true; });   // shadow shaders differ per filter
@@ -381,11 +451,29 @@ export function createView(canvas, opts = {}) {
     },
     resize() {
       const w = Math.max(2, canvas.clientWidth || canvas.width), h = Math.max(2, canvas.clientHeight || canvas.height);
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, QUALITY[quality].pr));
+      renderer.setPixelRatio(Math.max(PR_FLOOR, Math.min(window.devicePixelRatio || 1, QUALITY[quality].pr) * adapt.pr));
       renderer.setSize(w, h, false); fx.viewH = h;
       camera.aspect = w / h; camera.updateProjectionMatrix();
     },
-    render() { renderer.render(scene, camera); },
+    render() {
+      // shadow map: redrawn every Nth frame (or never when the governor switched shadows off: intensity 0 keeps the shader, so no recompile)
+      const e = shadowEvery(), sh = renderer.shadowMap, sun = court.sun;
+      if (e === 0) { if (shadowOn) { shadowOn = false; sun.shadow.intensity = 0; sh.autoUpdate = false; } }
+      else {
+        if (!shadowOn) { shadowOn = true; sun.shadow.intensity = 1; shadowFrame = 0; }
+        if (e === 1) sh.autoUpdate = true;
+        else { sh.autoUpdate = false; if (shadowFrame++ % e === 0 || !sun.shadow.map) sh.needsUpdate = true; }
+      }
+      renderer.render(scene, camera);
+    },
+    /** frame-time governor hook: pr = pixel-ratio multiplier (<= 1), shadow = 'full' | 'half' | 'off'. Only resizes when pr actually changes. */
+    setAdapt(a = {}) {
+      const pr = a.pr === undefined ? adapt.pr : clamp(a.pr, 0.3, 1), sh = a.shadow || adapt.shadow;
+      const resize = Math.abs(pr - adapt.pr) > 1e-3;
+      adapt.pr = pr; adapt.shadow = sh;
+      if (resize) view.resize();
+    },
+    adaptState() { return { pr: adapt.pr, shadow: adapt.shadow, quality, pixelRatio: renderer.getPixelRatio(), canvas: [renderer.domElement.width, renderer.domElement.height], shadowEvery: shadowEvery(), shadowBox: court.shadowBox, info: { calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures, programs: renderer.info.programs ? renderer.info.programs.length : 0 } }; },
     dispose() {
       for (const r of players.values()) r.ch.dispose();
       players.clear(); renderer.dispose();

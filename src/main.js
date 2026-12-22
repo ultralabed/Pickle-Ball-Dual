@@ -4,6 +4,7 @@ import { predictPath } from './sim/physics.js';
 import { reachDist } from './sim/util.js';
 import { REACH } from './sim/constants.js';
 import { createView } from './render/index.js';
+import { createGovernor } from './render/governor.js';
 import { createInput } from './input.js';
 import { createReplayBuffer } from './replay.js';
 import { createHud } from './ui/hud.js';
@@ -49,6 +50,12 @@ try {
   document.body.insertAdjacentHTML('beforeend', `<div style="position:fixed;inset:0;display:grid;place-items:center;color:#fff;font:18px system-ui;text-align:center;padding:24px">${t('app.noWebgl')}</div>`);
   throw err;
 }
+
+// adaptive quality: lowers pixel ratio, then shadow rate, when the median frame time stays above ~22 ms; the chosen preset is the ceiling (?adaptive=off disables it)
+const gov = createGovernor((lv) => view.setAdapt({ pr: lv.pr, shadow: lv.shadow }), {});
+gov.setEnabled(!/[?&]adaptive=off/.test(location.search));
+gov.reset(2);
+let govPrev = false;
 
 const G = {
   mode: 'menu',          // menu | play | replay | over
@@ -102,7 +109,7 @@ function applySettings() {
 function setSetting(k, v) {
   if (k === 'lang') { setLang(v); return; }   // persisted + re-rendered by the onLangChange handler below
   settings[k] = v; saveSettings(settings);
-  if (k === 'quality' && v !== viewQuality) { view.setQuality(v); viewQuality = v; idleRender = 2; }
+  if (k === 'quality' && v !== viewQuality) { view.setQuality(v); viewQuality = v; idleRender = 2; gov.rebase(0); }
   applySettings();
   menus.syncSettings(settings);
   if (k === 'muted' || k === 'legend') audio.click();
@@ -168,7 +175,8 @@ function attachSim(sim, demo) {
 function startMatch(o = {}) {
   const s = { ...settings, ...o };
   G.lastSettings = { mode: s.mode, scoring: s.scoring, opp: s.opp, mate: s.mate, handed: s.handed, quality: s.quality };
-  if (s.quality !== viewQuality) { view.setQuality(s.quality); viewQuality = s.quality; }
+  if (s.quality !== viewQuality) { view.setQuality(s.quality); viewQuality = s.quality; gov.rebase(0); }
+  gov.reset(1);   // new match: building the characters / compiling shaders is not a frame-rate problem
   const cfg = buildConfig({ ...s, seed: o.seed, humanDupr: o.humanDupr });
   G.config = cfg;
   voice.stop(); voice.log.length = 0;
@@ -439,11 +447,12 @@ function frame(now) {
   requestAnimationFrame(frame);
   syncTouch();
   let dt = (now - last) / 1000; last = now;
+  const rawMs = dt * 1000;
   if (!(dt > 0)) dt = 1 / 60;
   dt = Math.min(dt, MAX_FRAME_DT);
   const sim = G.sim;
   if (!sim) return;
-  if (G.paused && !G.frozen) { if (idleRender <= 0) return; idleRender--; }
+  if (G.paused && !G.frozen) { govPrev = false; if (idleRender <= 0) return; idleRender--; }
   let vdt = dt;
   if (G.paused || G.frozen) vdt = 0;
   if (G.mode === 'replay' && G.replay) {
@@ -451,9 +460,11 @@ function frame(now) {
       const { state, events } = G.replay.advance(dt);
       G.replayState = state;
       view.update(state, dt, { replay: true });
-      const ev2 = events.filter((e) => e.type !== 'rallyEnd' && e.type !== 'gameOver' && e.type !== 'serveReady');
-      view.onEvents(ev2);
-      audio.onEvents(ev2.filter((e) => e.type === 'hit' || e.type === 'bounce' || e.type === 'netTouch'));
+      if (events.length) {   // (no array allocations on the frames without events: nearly all of them)
+        const ev2 = events.filter((e) => e.type !== 'rallyEnd' && e.type !== 'gameOver' && e.type !== 'serveReady');
+        view.onEvents(ev2);
+        audio.onEvents(ev2.filter((e) => e.type === 'hit' || e.type === 'bounce' || e.type === 'netTouch'));
+      }
       if (G.replay.done) skipReplay();
     } else view.update(G.replayState || G.replay.firstState(), 0, { replay: true });
   } else {
@@ -476,6 +487,9 @@ function frame(now) {
     } else view.update(viewStateOf(sim.state), 0);
   }
   if (!G.noRender) view.render();
+  // governor: only consecutive, really rendered, visible frames count (not pauses, hidden tabs, test fast-forwards)
+  if (govPrev && !G.noRender && !G.frozen && !document.hidden) gov.sample(rawMs);
+  govPrev = !G.noRender && !G.frozen && !document.hidden;
 }
 
 // size handling: iOS URL-bar show/hide, rotation (iOS reports stale sizes for a moment after `orientationchange`), split view, fullscreen
@@ -483,7 +497,7 @@ function syncViewport() {
   try { document.documentElement.style.setProperty('--app-h', `${window.innerHeight}px`); } catch (e) { /* ignore */ }
 }
 let resizeTimer = 0, resizeRaf = 0;
-function applyResize() { syncViewport(); view.resize(); idleRender = 2; }
+function applyResize() { syncViewport(); view.resize(); idleRender = 2; gov.reset(1); }
 function scheduleResize() {
   if (!resizeRaf) resizeRaf = requestAnimationFrame(() => { resizeRaf = 0; applyResize(); });
   clearTimeout(resizeTimer); resizeTimer = setTimeout(applyResize, 300);
@@ -521,7 +535,7 @@ function stepTicks(n, render = true) {
 
 window.__game = {
   get sim() { return G.sim; }, get view() { return view; }, get mode() { return G.mode; }, get paused() { return G.paused; },
-  get G() { return G; }, settings, voice, audio, hud, input, menus, replayBuf, touch, wake, isTouchUI,
+  get G() { return G; }, governor: gov, adaptState: () => ({ ...gov.state(), view: view.adaptState() }), settings, voice, audio, hud, input, menus, replayBuf, touch, wake, isTouchUI,
   getState: () => G.sim.state,
   startMatch, setAutoplay, advance, stepTicks, skipReplay, pause, resume, toMenu,
   settleView: (n = 12, dt = 0.1) => { for (let i = 0; i < n; i++) view.update(viewStateOf(G.sim.state), dt); view.setCue(G.autoplay || G.demo ? 0 : swingCue(G.sim.state)); view.update(viewStateOf(G.sim.state), 0.001); view.render(); },

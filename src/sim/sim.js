@@ -6,6 +6,7 @@ import { heightBand } from './height.js';
 import { initHalves, initScore, assignServe, resolveRally, callWords } from './rules.js';
 import { clamp, sideSign, worldSign, maxSpeed, reachDist, angleDiff, inKitchen } from './util.js';
 import { aiInput, aiOnHit } from './ai.js';
+import { STYLES, styleFor } from './styles.js';
 
 const R = COURT.ballR;
 const LINE = 0.025;   // half of the 5 cm painted line: the only call tolerance (ball centre vs line centre)
@@ -44,6 +45,7 @@ function initState(config) {
       pos: { x: 0, z: 0 }, vel: { x: 0, z: 0 }, facing: pc.team === 0 ? 0 : Math.PI,
       anim: { name: 'ready', t: 0, side: 'forehand', shot: null },
       isServer: false, isReceiver: false, emotion: 'neutral',
+      style: (pc.controller || 'ai') === 'ai' ? (STYLES.includes(pc.style) ? pc.style : styleFor(cfg.seed, pc.id)) : null,
     };
   });
   const st = {
@@ -389,7 +391,7 @@ function contactHit(sim, p, sw, dmin) {
   const side = sw.side;
   const ctx = {
     P: { x: b.pos.x, y: b.pos.y, z: b.pos.z }, team: p.team, shot: sw.shot, aim: sw.aim, tx: sw.tx,
-    power: sw.power, dupr: p.dupr, isReturn: s.rally.hits === 1, human: p.controller !== 'ai', stretch, tq, inSpeed,
+    power: sw.power, dupr: p.dupr, isReturn: s.rally.hits === 1, human: p.controller !== 'ai', singles: s.config.mode === 'singles', stretch, tq, inSpeed,
     moveSpeed: Math.hypot(p.vel.x, p.vel.z), volley: isVolley, fatigue: p.controller === 'ai' ? s.rally.hits : 0,
   };
   let plan = null;

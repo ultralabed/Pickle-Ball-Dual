@@ -9,16 +9,19 @@ const R = COURT.ballR;
 const DEG = Math.PI / 180;
 
 // Skill -> overall error multiplier (tuned by tests/tools).
-export const SKILL = { 3: 1.9, 4: 1.15, 5: 0.72, 6: 0.46 };
+export const SKILL = { 3: 1.28, 4: 1.08, 5: 0.82, 6: 0.62 };
+// Human-controlled slots keep the original accuracy curve (human feel is tuned independently from the AI level spacing).
+export const HUMAN_SKILL = { 3: 1.9, 4: 1.15, 5: 0.72, 6: 0.46 };
+export const SINGLES_SPREAD = 0.8;
 export const HUMAN_EASE = 0.85;
 // Contact-height tuning for drives: speed cap range for a low ball (m/s, at LOW_Y-ish -> at the shoelaces), extra net clearance
 // asked of a low drive (m, at the shoelaces), speed bonus and shortening of the landing point (m) for a high-ball put-away.
 export const LIM = { lowCapMax: 18.5, lowCapMin: 7.5, lowClear: 0.45, hiSpeed: 0.2, hiShort: 2.2 };
 
-export function skillScale(dupr) {
+export function skillScale(dupr, table = SKILL) {
   const d = clamp(dupr, 3, 6);
   const lo = Math.floor(d), hi = Math.min(6, lo + 1);
-  return SKILL[lo] + (SKILL[hi] - SKILL[lo]) * (d - lo);
+  return table[lo] + (table[hi] - table[lo]) * (d - lo);
 }
 
 const BASE = {
@@ -33,7 +36,9 @@ const BASE = {
 };
 
 function sigmas(c, kind, farF = 0) {
-  const sk = skillScale(c.dupr) * (c.human ? HUMAN_EASE : 1);
+  let sk = c.human ? skillScale(c.dupr, HUMAN_SKILL) * HUMAN_EASE : skillScale(c.dupr);
+  // singles is more decisive (one player covers the whole court): compress the AI skill spread a little
+  if (c.singles && !c.human) sk = 1 + (sk - 1) * SINGLES_SPREAD;
   const b = BASE[kind];
   const q = (1 + 1.6 * c.stretch * c.stretch) * (1 + 1.2 * (1 - c.tq)) *
             (1 + 0.025 * Math.max(0, c.inSpeed - 8)) * (1 + 0.05 * c.moveSpeed) * (1 + farF) * (1 + 0.06 * Math.max(0, (c.fatigue || 0) - 12));

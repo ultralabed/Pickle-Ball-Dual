@@ -18,10 +18,11 @@ test('fast device stays at level 0 (the user preset)', () => {
 test('sustained slow frames step down one level at a time to the floor and stop there', () => {
   const seen = [];
   const g = createGovernor((l, i) => seen.push(i));
-  run(g, 120, () => 45);
+  const slow = (l) => 60 - 4 * l;   // lower quality helps, but the device never reaches 60 fps
+  run(g, 120, slow);
   assert.equal(g.level, LEVELS.length - 1);
   assert.deepEqual(seen, [1, 2, 3, 4, 5]);
-  run(g, 60, () => 45);
+  run(g, 60, slow);
   assert.equal(g.level, LEVELS.length - 1);   // floor: pr never below 0.6 x preset, shadows off, nothing further
   assert.ok(LEVELS.every((l) => l.pr >= 0.6));
 });
@@ -60,7 +61,7 @@ test('a device that is slow at level 0 but fine at level 1 does not oscillate (f
 
 test('rebase (quality change / new match) returns to the preset and clears bans', () => {
   const g = createGovernor(() => {});
-  run(g, 30, () => 50);
+  run(g, 30, (l) => 60 - 4 * l);
   assert.ok(g.level > 0);
   g.rebase(0);
   assert.equal(g.level, 0);
@@ -83,4 +84,23 @@ test('a recovery that fails through the very-slow path is banned too (no limit c
   const ups = g.changes.filter((c) => c.reason === 'recover').length;
   assert.ok(ups <= 4, `too many recoveries in 4 simulated minutes: ${ups}`);
   assert.ok(g.changes.some((c) => c.reason === 'trial-failed'));
+});
+
+test('a display capped at 30 Hz ends at full quality, not at the floor', () => {
+  const g = createGovernor(() => {});
+  for (let i = 0; i < 30 * 120; i++) g.sample(33.3, 0.0333);
+  assert.equal(g.level, 0);
+  assert.equal(g.state().capped, true);
+  g.rebase(0);
+  for (let i = 0; i < 30 * 60; i++) g.sample(33.3, 0.0333);
+  assert.equal(g.level, 0, 'stays at full quality in the next match');
+});
+
+test('a 50 Hz display can recover after a slow spell', () => {
+  const g = createGovernor(() => {});
+  for (let i = 0; i < 50 * 10; i++) g.sample(20, 0.02);
+  for (let i = 0; i < 200; i++) g.sample(40, 0.04);
+  assert.ok(g.level > 0);
+  for (let i = 0; i < 50 * 120; i++) g.sample(20, 0.02);
+  assert.equal(g.level, 0);
 });

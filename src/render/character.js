@@ -822,7 +822,8 @@ export function createCharacter(def) {
 
   function dispose() {
     root.traverse((o) => { if (o.geometry && !o.geometry.userData.shared) o.geometry.dispose(); });
-    for (const m of uniqMats) { if (m.map) m.map.dispose(); m.dispose(); }
+    const sharedTex = new Set(Object.values(_texCache));   // cached skin / hair / iris textures are reused by the next build
+    for (const m of uniqMats) { if (m.map && !sharedTex.has(m.map)) m.map.dispose(); m.dispose(); }
     for (const o of [ring, ring && ring.userData.fill, blob]) if (o && o.material) o.material.dispose();   // not ghosted, so not in uniqMats
   }
 

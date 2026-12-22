@@ -176,7 +176,7 @@ function startMatch(o = {}) {
   const s = { ...settings, ...o };
   G.lastSettings = { mode: s.mode, scoring: s.scoring, opp: s.opp, mate: s.mate, handed: s.handed, quality: s.quality };
   if (s.quality !== viewQuality) { view.setQuality(s.quality); viewQuality = s.quality; gov.rebase(0); }
-  gov.reset(1);   // new match: building the characters / compiling shaders is not a frame-rate problem
+  gov.rebase(0); gov.reset(1);   // new match: start from the chosen quality; building characters / compiling shaders is not a frame-rate problem
   const cfg = buildConfig({ ...s, seed: o.seed, humanDupr: o.humanDupr });
   G.config = cfg;
   voice.stop(); voice.log.length = 0;
@@ -488,7 +488,8 @@ function frame(now) {
   }
   if (!G.noRender) view.render();
   // governor: only consecutive, really rendered, visible frames count (not pauses, hidden tabs, test fast-forwards)
-  if (govPrev && !G.noRender && !G.frozen && !document.hidden) gov.sample(rawMs);
+  // only real play is measured: the menu backdrop (blurred panels over a demo) must not lower the quality of the match
+  if (govPrev && !G.noRender && !G.frozen && !document.hidden && !G.demo && (G.mode === 'play' || G.mode === 'replay')) gov.sample(rawMs);
   govPrev = !G.noRender && !G.frozen && !document.hidden;
 }
 

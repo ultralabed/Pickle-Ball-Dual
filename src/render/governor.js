@@ -29,6 +29,7 @@ export function createGovernor(apply, opts = {}) {
     bans: new Array(LEVELS.length).fill(0),  // level -> time until which we may not step INTO it again via a recovery
     banCount: new Array(LEVELS.length).fill(0),
     changes: [], median: 0,
+    baseMed: 0, capped: false, minMed: Infinity,   // display-cap detection (see below)
   };
   const CAP = 600;
   for (let i = 0; i < CAP; i++) g.buf.push({ t: 0, ms: 0 });
@@ -67,16 +68,25 @@ export function createGovernor(apply, opts = {}) {
     // ---- going down
     const slow = windowMedian(g.t - P.windowS, tmp);
     g.median = slow.med;
+    if (slow.med > 0 && span >= P.windowS) g.minMed = Math.min(g.minMed, slow.med);
+    // Display cap (Low Power Mode / battery saver hold the screen at 30 Hz, some screens run at 48 / 50 Hz): frame time is then set by
+    // the display, not by our load, so lowering quality cannot help. If the whole descent changed nothing, go back up and stay there.
+    if (g.capped) return;
+    if (g.level === maxLevel && span >= P.windowS && g.baseMed > 0 && slow.med > 0.93 * g.baseMed) {
+      g.capped = true; setLevel(0, 'display-capped'); return;
+    }
     if (g.level < maxLevel && span >= P.windowS && slow.med > P.downMs) {
+      if (g.level === 0) g.baseMed = slow.med;
       setLevel(g.level + 1, noteFailedTrial() ? 'trial-failed' : 'slow'); return;
     }
     if (g.level < maxLevel && span >= P.fastWindowS) {
       const fast = windowMedian(g.t - P.fastWindowS, tmp);
-      if (fast.med > P.fastDownMs) { setLevel(g.level + 1, noteFailedTrial() ? 'trial-failed' : 'very-slow'); return; }
+      if (fast.med > P.fastDownMs) { if (g.level === 0) g.baseMed = fast.med; setLevel(g.level + 1, noteFailedTrial() ? 'trial-failed' : 'very-slow'); return; }
     }
     // ---- recovering (slowly, and never into a banned level)
     if (g.level > 0) {
-      if (slow.med > 0 && slow.med <= P.upMs && span >= P.windowS) {
+      const upMs = Math.max(P.upMs, Math.min(26, g.minMed * 1.1));   // 'keeps up with the display', whatever its refresh rate
+      if (slow.med > 0 && slow.med <= upMs && span >= P.windowS) {
         if (g.upHoldStart < 0) g.upHoldStart = g.t;
         if (g.t - g.upHoldStart >= P.upHoldS && g.t >= g.bans[g.level - 1]) { g.lastUp = g.t; g.lastUpTo = g.level - 1; setLevel(g.level - 1, 'recover'); }
       } else g.upHoldStart = -1;
@@ -84,9 +94,9 @@ export function createGovernor(apply, opts = {}) {
   };
   g.reset = (extraS = 0) => { g.n = 0; g.head = 0; g.since = g.t; g.settleUntil = g.t + P.settleS + extraS; g.upHoldStart = -1; };
   /** user changed the quality preset, a match restarted, the window resized: forget the history, go back to the preset (the new ceiling). */
-  g.rebase = (l = 0) => { g.bans.fill(0); g.banCount.fill(0); g.lastUp = -1e9; g.lastUpTo = -1; if (g.level !== l) setLevel(l, 'rebase'); else g.reset(); };
-  g.setEnabled = (on) => { g.enabled = !!on; if (!on) { g.rebase(0); } };
-  g.state = () => ({ enabled: g.enabled, level: g.level, ...LEVELS[g.level], medianMs: +g.median.toFixed(2), bans: g.bans.map((b) => Math.max(0, +(b - g.t).toFixed(1))), changes: g.changes.slice(-12) });
+  g.rebase = (l = 0) => { g.baseMed = 0; g.bans.fill(0); g.banCount.fill(0); g.lastUp = -1e9; g.lastUpTo = -1; if (g.level !== l) setLevel(l, 'rebase'); else g.reset(); };
+  g.setEnabled = (on) => { g.enabled = !!on; g.capped = false; g.minMed = Infinity; if (!on) { g.rebase(0); } };
+  g.state = () => ({ enabled: g.enabled, capped: g.capped, level: g.level, ...LEVELS[g.level], medianMs: +g.median.toFixed(2), bans: g.bans.map((b) => Math.max(0, +(b - g.t).toFixed(1))), changes: g.changes.slice(-12) });
   g.lastUpTo = -1; g.lastEval = 0;
   return g;
 }

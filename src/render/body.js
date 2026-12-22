@@ -1,5 +1,5 @@
 // Geometry helpers for the realistic procedural athletes: tapered elliptical tubes with smooth profiles,
-// elliptical rings, a deformed head ellipsoid, merging of static parts per joint (few draw calls).
+// elliptical rings, a deformed head ellipsoid, hat peaks, merging of all rigid parts into one skinned mesh (few draw calls).
 import * as THREE from 'three';
 import { clamp, canvasTexture, makeCanvas } from './util.js';
 
@@ -80,24 +80,87 @@ export function ring(rx, rz, r, y = 0, { seg = 18, rad = 5, cx = 0, cz = 0, tilt
   return new THREE.TubeGeometry(curve, seg, r, rad, true);
 }
 
-/** Merge geometries (position/normal/uv only) into one non-indexed geometry. */
-export function merge(list) {
-  let n = 0;
-  const gs = list.map((g) => { const q = g.index ? g.toNonIndexed() : g; n += q.attributes.position.count; return q; });
-  const P = new Float32Array(n * 3), N = new Float32Array(n * 3), U = new Float32Array(n * 2);
-  let o = 0;
-  for (const g of gs) {
-    const c = g.attributes.position.count;
-    P.set(g.attributes.position.array, o * 3);
-    N.set(g.attributes.normal.array, o * 3);
-    if (g.attributes.uv) U.set(g.attributes.uv.array, o * 2);
+/**
+ * Merge rigid parts into ONE indexed geometry for a SkinnedMesh: every vertex follows exactly one bone (weight 1), and what used to be
+ * a separate material is stored per vertex (colour, roughness, metalness, bump strength, texture slot, skin / unlit flags).
+ * parts: [{ geo, bone: index, st: { color: THREE.Color, r, m, bump, tex, skin, unlit } }]
+ */
+export function mergeRigid(parts) {
+  let nv = 0, ni = 0;
+  for (const { geo } of parts) { const n = geo.attributes.position.count; nv += n; ni += geo.index ? geo.index.count : n; }
+  const P = new Float32Array(nv * 3), N = new Float32Array(nv * 3), U = new Float32Array(nv * 2), Cl = new Uint16Array(nv * 3);
+  const pbr = new Float32Array(nv * 4), misc = new Float32Array(nv * 3), si = new Uint8Array(nv * 4), sw = new Uint8Array(nv * 4);
+  const I = nv > 65535 ? new Uint32Array(ni) : new Uint16Array(ni);
+  let o = 0, io = 0;
+  for (const { geo, bone, st } of parts) {
+    const c = geo.attributes.position.count;
+    P.set(geo.attributes.position.array, o * 3);
+    N.set(geo.attributes.normal.array, o * 3);
+    if (geo.attributes.uv) U.set(geo.attributes.uv.array, o * 2);
+    for (let i = o; i < o + c; i++) {
+      Cl[i * 3] = Math.round(st.color.r * 65535); Cl[i * 3 + 1] = Math.round(st.color.g * 65535); Cl[i * 3 + 2] = Math.round(st.color.b * 65535);
+      pbr[i * 4] = st.r; pbr[i * 4 + 1] = st.m || 0; pbr[i * 4 + 2] = st.bump || 0;
+      misc[i * 3] = st.tex || 0; misc[i * 3 + 1] = st.skin || 0; misc[i * 3 + 2] = st.unlit || 0;
+      si[i * 4] = bone; sw[i * 4] = 255;
+    }
+    if (geo.index) for (let i = 0; i < geo.index.count; i++) I[io++] = geo.index.getX(i) + o; else for (let i = 0; i < c; i++) I[io++] = o + i;
     o += c;
   }
-  const m = new THREE.BufferGeometry();
-  m.setAttribute('position', new THREE.BufferAttribute(P, 3));
-  m.setAttribute('normal', new THREE.BufferAttribute(N, 3));
-  m.setAttribute('uv', new THREE.BufferAttribute(U, 2));
-  return m;
+  const g = new THREE.BufferGeometry();
+  const at = (name, arr, size, norm = false) => g.setAttribute(name, new THREE.BufferAttribute(arr, size, norm));
+  at('position', P, 3); at('normal', N, 3); at('uv', U, 2); at('color', Cl, 3, true);
+  at('aPbr', pbr, 4); at('aMisc', misc, 3); at('skinIndex', si, 4); at('skinWeight', sw, 4, true);
+  g.setIndex(new THREE.BufferAttribute(I, 1));
+  return g;
+}
+
+/** Mirror a geometry in x (baked replacement for a node with scale.x = -1; keeps the triangles facing outwards). */
+export function mirrorX(src) {
+  const g = src.clone(), p = g.attributes.position, n = g.attributes.normal;
+  for (let i = 0; i < p.count; i++) { p.setX(i, -p.getX(i)); n.setX(i, -n.getX(i)); }
+  const ix = g.index.array;
+  for (let i = 0; i < ix.length; i += 3) { const t = ix[i + 1]; ix[i + 1] = ix[i + 2]; ix[i + 2] = t; }
+  return g;
+}
+
+/**
+ * Curved, solid hat peak around the head's y axis (front = -z): inner radius r0, outer r1, `arc` wide. It droops towards the front
+ * and (quadratically) towards the sides, the corners are rounded off, and it has a real thickness with a rounded lip.
+ */
+export function brimGeo({ r0, r1, arc, droop, side, th = 0.007, seg = 20 }) {
+  const V = [0, 0.34, 0.68, 1], prof = [];   // closed cross-section: [radial 0..1, extra radius, height offset]
+  for (const v of V) prof.push([v, 0, 0]);
+  prof.push([1, th * 0.45, -th * 0.5]);
+  for (let i = V.length - 1; i >= 0; i--) prof.push([V[i], 0, -th]);
+  const n = prof.length, pos = [], uv = [], idx = [];
+  const xMax = r1 * Math.sin(arc / 2);
+  for (let i = 0; i <= seg; i++) {
+    const u = (i / seg) * 2 - 1, a = u * arc / 2, out = r0 + (r1 - r0) * (1 - 0.5 * u * u * u * u);
+    for (const [v, dr, dy] of prof) {
+      const r = r0 + (out - r0) * v + dr, x = r * Math.sin(a), z = -r * Math.cos(a);
+      pos.push(x, z * droop * 0.35 - side * (x / xMax) ** 2 - 0.004 * v * v + dy, z);
+      uv.push(x / 0.24, z / 0.24);
+    }
+  }
+  for (let i = 0; i < seg; i++) for (let j = 0; j < n; j++) {
+    const a = i * n + j, b = i * n + (j + 1) % n, c = a + n, d = b + n;
+    idx.push(a, b, c, b, d, c);
+  }
+  for (const [i, flip] of [[0, true], [seg, false]]) {   // close both ends
+    const base = pos.length / 3;
+    for (let j = 0; j < n; j++) { const k = i * n + j; pos.push(pos[k * 3], pos[k * 3 + 1], pos[k * 3 + 2]); uv.push(0, 0); }
+    for (let j = 1; j < n - 1; j++) idx.push(base, base + (flip ? j + 1 : j), base + (flip ? j : j + 1));
+  }
+  let vol = 0;   // signed volume decides the winding
+  const A = new THREE.Vector3(), B = new THREE.Vector3(), C = new THREE.Vector3();
+  for (let i = 0; i < idx.length; i += 3) { A.fromArray(pos, idx[i] * 3); B.fromArray(pos, idx[i + 1] * 3); C.fromArray(pos, idx[i + 2] * 3); vol += A.dot(B.cross(C)); }
+  if (vol < 0) for (let i = 0; i < idx.length; i += 3) { const t = idx[i + 1]; idx[i + 1] = idx[i + 2]; idx[i + 2] = t; }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
 }
 
 /** Average normals of coincident vertices (hides the UV seam / poles of sphere-based geometry). */

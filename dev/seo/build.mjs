@@ -220,7 +220,7 @@ ${en.llms.facts.map((f) => `- ${f}`).join('\n')}
 
 ## Guides (English)
 
-- [How to play](${abs(pathOf('en', 'how'))}): keyboard and touch controls, the six shots (drive, drop, dink, lob, smash, ATP), foot-ring timing colours, game modes, DUPR 3.0 to 6.0 AI levels
+- [How to play](${abs(pathOf('en', 'how'))}): keyboard and touch controls, the six shots (drive, drop, dink, lob, smash, ATP), foot-ring timing colours, game modes, DUPR 3.0 to 6.0 AI levels in half steps, AI play styles, shot tips, match stats
 - [Pickleball rules](${abs(pathOf('en', 'rules'))}): court size, serve, two-bounce rule, kitchen, faults, doubles 0-0-2 scoring, singles, rally scoring, and which rules the game simplifies
 - [FAQ](${abs(pathOf('en', 'faq'))}): ${enP.faq.faq.length} short answers (free to play, phone and tablet, Mac, two-bounce rule, 0-0-2, dink, ATP, DUPR, scoring)
 
@@ -319,7 +319,7 @@ const GAME_LD = {
   offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD', availability: 'https://schema.org/InStock' },
   featureList: [
     'Doubles with an AI partner or singles against AI',
-    'AI opponents at DUPR levels 3.0, 4.0, 5.0 and 6.0',
+    'AI opponents at DUPR levels 3.0 to 6.0 in half steps, each with a play style',
     'Traditional side-out scoring to 11 and rally scoring to 15',
     'Two-bounce rule, kitchen (non-volley zone) and 0-0-2 doubles start',
     'Drive, drop, dink, lob, smash and around-the-post (ATP) shots',

@@ -9,14 +9,33 @@ const R = COURT.ballR;
 const DEG = Math.PI / 180;
 
 // Skill -> overall error multiplier (tuned by tests/tools).
-export const SKILL = { 3: 1.28, 4: 1.08, 5: 0.82, 6: 0.62 };
+export const SKILL = { 3: 1.11, 4: 1.06, 5: 1.01, 6: 0.99 };
 // Human-controlled slots keep the original accuracy curve (human feel is tuned independently from the AI level spacing).
 export const HUMAN_SKILL = { 3: 1.9, 4: 1.15, 5: 0.72, 6: 0.46 };
-export const SINGLES_SPREAD = 0.8;
+// Singles is more decisive (one player covers the whole court): a per-level AI error trim keeps adjacent levels as close as in doubles.
+export const SINGLES_EASE = { 3: 0.77, 4: 0.91, 5: 0.99, 6: 1 };
 export const HUMAN_EASE = 0.85;
+// AI-only "soft hands": error multiplier for dinks and drops by level (top players rarely miss at the kitchen, so their rallies
+// turn into long dink exchanges). OUTS: share of the drive / serve error kept (top players keep the ball in).
+export const TOUCH = { 3: 1, 4: 0.97, 5: 0.74, 6: 0.67 };
+export const CONTROL = { 3: 1, 4: 1, 5: 0.95, 6: 0.91 };
 // Contact-height tuning for drives: speed cap range for a low ball (m/s, at LOW_Y-ish -> at the shoelaces), extra net clearance
 // asked of a low drive (m, at the shoelaces), speed bonus and shortening of the landing point (m) for a high-ball put-away.
 export const LIM = { lowCapMax: 18.5, lowCapMin: 7.5, lowClear: 0.45, hiSpeed: 0.2, hiShort: 2.2 };
+
+// Rally nerves: AI error grows by `rate` per shot after `from` shots. Lower levels lose patience early (short rallies).
+export const NERVES_FROM = { 3: 12, 4: 12, 5: 26, 6: 34 };
+export const MARATHON = { from: 40, rate: 0.08 };   // keeps freak rallies from running forever
+export const NERVES_RATE = { 3: 0.06, 4: 0.06, 5: 0.045, 6: 0.05 };
+
+// Match form: AI teams have good and bad days (error multiplier 1 +- FORM.amp, from the seed and team, no RNG stream use),
+// which is what lets the weaker side steal a game now and then without winning many more rallies on average.
+export const FORM = { amp: 0.29 };
+export function formOf(seed, team) {
+  let h = Math.imul((seed | 0) ^ 0x6a09e667, 0x85ebca6b) ^ Math.imul(team + 1, 0x27d4eb2f);
+  h ^= h >>> 15; h = Math.imul(h, 0x2c1b3c6d); h ^= h >>> 13; h = Math.imul(h, 0x297a2d39); h ^= h >>> 16;
+  return 1 + FORM.amp * ((h >>> 0) / 2147483648 - 1);
+}
 
 export function skillScale(dupr, table = SKILL) {
   const d = clamp(dupr, 3, 6);
@@ -37,11 +56,11 @@ const BASE = {
 
 function sigmas(c, kind, farF = 0) {
   let sk = c.human ? skillScale(c.dupr, HUMAN_SKILL) * HUMAN_EASE : skillScale(c.dupr);
-  // singles is more decisive (one player covers the whole court): compress the AI skill spread a little
-  if (c.singles && !c.human) sk = 1 + (sk - 1) * SINGLES_SPREAD;
+  if (c.singles && !c.human) sk *= skillScale(c.dupr, SINGLES_EASE);
+  if (!c.human) sk *= (c.form || 1) * skillScale(c.dupr, kind === 'dink' || kind === 'drop' ? TOUCH : CONTROL);
   const b = BASE[kind];
   const q = (1 + 1.6 * c.stretch * c.stretch) * (1 + 1.2 * (1 - c.tq)) *
-            (1 + 0.025 * Math.max(0, c.inSpeed - 8)) * (1 + 0.05 * c.moveSpeed) * (1 + farF) * (1 + 0.06 * Math.max(0, (c.fatigue || 0) - 12));
+            (1 + 0.025 * Math.max(0, c.inSpeed - 8)) * (1 + 0.05 * c.moveSpeed) * (1 + farF) * (1 + skillScale(c.dupr, NERVES_RATE) * Math.min(20, Math.max(0, (c.fatigue || 0) - skillScale(c.dupr, NERVES_FROM))) + MARATHON.rate * Math.max(0, (c.fatigue || 0) - MARATHON.from));
   const planQ = 1.15;
   return {
     x: b.x * sk * q, z: b.z * sk * q, c: b.c * sk * q,

@@ -50,3 +50,31 @@ export function mergeStatic(root, { keep = null } = {}) {
   for (const g of geos) g.dispose();
   return out;
 }
+
+/** Bake many static primitives into ONE vertex-coloured geometry (position + normal + color): every prop sharing a material becomes a single
+ *  draw call whatever its colour. `parts`: [{ g: BufferGeometry, m: Matrix4 | null, c: Color }]. The source geometries are never uploaded. */
+export function bakeColored(parts) {
+  let nv = 0, ni = 0;
+  for (const { g } of parts) { nv += g.attributes.position.count; ni += g.index ? g.index.count : g.attributes.position.count; }
+  const pos = new Float32Array(nv * 3), nor = new Float32Array(nv * 3), col = new Float32Array(nv * 3);
+  const idx = nv > 65535 ? new Uint32Array(ni) : new Uint16Array(ni);
+  const v = new THREE.Vector3(), n = new THREE.Matrix3();
+  let vo = 0, io = 0;
+  for (const { g, m, c } of parts) {
+    const p = g.attributes.position, nn = g.attributes.normal;
+    if (m) n.getNormalMatrix(m);
+    for (let i = 0; i < p.count; i++) {
+      v.fromBufferAttribute(p, i); if (m) v.applyMatrix4(m); v.toArray(pos, (vo + i) * 3);
+      v.fromBufferAttribute(nn, i); if (m) v.applyMatrix3(n).normalize(); v.toArray(nor, (vo + i) * 3);
+      c.toArray(col, (vo + i) * 3);
+    }
+    if (g.index) for (let i = 0; i < g.index.count; i++) idx[io++] = g.index.getX(i) + vo; else for (let i = 0; i < p.count; i++) idx[io++] = vo + i;
+    vo += p.count;
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  out.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  out.setIndex(new THREE.BufferAttribute(idx, 1)); out.computeBoundingSphere(); out.computeBoundingBox();
+  return out;
+}

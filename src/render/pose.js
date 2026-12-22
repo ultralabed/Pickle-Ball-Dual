@@ -42,7 +42,7 @@ const IDLE = mk({
 const EASE = {
   smooth: (u) => u * u * (3 - 2 * u),
   in: (u) => u * u * (1.6 - 0.6 * u),
-  out: (u) => 1 - (1 - u) * (1 - u),
+  out: (u) => Math.sin(u * Math.PI / 2),
   lin: (u) => u,
 };
 /** keys: [[time, overrides, ease?], ...] each key = base + overrides */
@@ -135,21 +135,24 @@ export function setStrokeAnchors(a) { for (const k in a) ANCH[k] = a[k]; }
 export const getStrokeAnchors = () => ANCH;
 /** Blend weights {low, mid, high} for contact height cy: piecewise linear between the variants' paddle heights, so the paddle
  *  follows the ball. */
-export function heightWeights(cy, anch) {
-  if (cy === undefined || cy === null || !(cy === cy)) return { low: 0, mid: 1, high: 0 };
+export function heightWeights(cy, anch, out = HW) {
+  if (cy === undefined || cy === null || !(cy === cy)) return hw(out, 0, 1, 0);
   const a = anch || DEF_ANCH;
   const yl = a.low, ym = Math.min(1.3, Math.max(a.mid, yl + 0.2)), yh = Math.max(a.high, ym + 0.2);
-  if (cy <= yl) return { low: 1, mid: 0, high: 0 };
-  if (cy < ym) { const u = (cy - yl) / (ym - yl); return { low: 1 - u, mid: u, high: 0 }; }
-  if (cy < yh) { const u = (cy - ym) / (yh - ym); return { low: 0, mid: 1 - u, high: u }; }
-  return { low: 0, mid: 0, high: 1 };
+  if (cy <= yl) return hw(out, 1, 0, 0);
+  if (cy < ym) { const u = (cy - yl) / (ym - yl); return hw(out, 1 - u, u, 0); }
+  if (cy < yh) { const u = (cy - ym) / (yh - ym); return hw(out, 0, 1 - u, u); }
+  return hw(out, 0, 0, 1);
 }
+/** scratch result of heightWeights: read it before the next call */
+const HW = { low: 0, mid: 1, high: 0 };
+function hw(o, low, mid, high) { o.low = low; o.mid = mid; o.high = high; return o; }
 export const STROKE_NAMES = ['drive', 'drop', 'dink', 'lob', 'volley'];
 /** Evaluate one pure variant ('low' | 'mid' | 'high') of a stroke at pose time t (for calibration). */
 export function evalVariant(out, name, side, variant, t) {
   const sd = side === 'backhand' ? 'backhand' : 'forehand';
   if (name === 'smash') { evalKeys(out, (variant === 'low' ? TSL : T)[name][sd], t); return; }
-  const tab = variant === 'low' ? TL : variant === 'high' ? TH : T;
+  const tab = variant === 'low' && TL[name] ? TL : variant === 'high' && TH[name] ? TH : T;
   evalKeys(out, tab[name][sd], t);
 }
 function lowVariant(o, side) { return LOW_D(o, side); }
@@ -239,15 +242,15 @@ const TSL = { smash: { forehand: smashLowKeys, backhand: smashLowKeys } };
 // ---------------------------------------------------------------- serve (underhand)
 const SERVE_READY = {
   hipsDY: 0.1, hipsPitch: -0.06, spPitch: -0.08, hdPitch: 0.12, spYaw: -0.12,
-  rShYaw: -0.1, rShPitch: 0.5, rShAbd: 0.14, rElFlex: 0.55, rWrX: 1.5,
+  rShYaw: -0.1, rShPitch: 0.35, rShAbd: 0.14, rElFlex: 0.55, rWrX: 1.5,
   lShYaw: -0.05, lShPitch: 1.3, lShAbd: 0.15, lElFlex: 0.35, lWrX: 0.2,
   rFootF: -0.1, lFootF: 0.14, rFootOut: 0.1, lFootOut: 0.1,
 };
 const serveReadyBase = mk(SERVE_READY);
 const serveKeys = keys(serveReadyBase, [
   [0, {}],
-  [0.1, { hipsDY: 0.18, spYaw: -0.3, spPitch: -0.1, rShYaw: 0, rShPitch: -0.75, rShAbd: 0.1, rElFlex: 0.15, rWrX: 1.4, lShPitch: 1.1, lShAbd: 0.3, rootF: -0.04 }],
-  [0.2, { hipsDY: 0.2, spYaw: 0.18, spPitch: -0.18, hipsYaw: 0.15, rShYaw: -0.05, rShPitch: 0.8, rShAbd: 0.1, rElFlex: 0.2, rWrX: 1.5, padOpen: 0.3, lShPitch: 0.8, lShAbd: 0.4, lElFlex: 0.5, lFootF: 0.24, rFootF: -0.14, rootF: 0.08 }, 'in'],
+  [0.1, { hipsDY: 0.18, spYaw: -0.3, spPitch: -0.1, rShYaw: 0, rShPitch: -0.55, rShAbd: 0.1, rElFlex: 0.15, rWrX: 1.4, lShPitch: 1.1, lShAbd: 0.3, rootF: -0.04 }],
+  [0.2, { hipsDY: 0.2, spYaw: 0.18, spPitch: -0.18, hipsYaw: 0.15, rShYaw: -0.05, rShPitch: 0.8, rShAbd: 0.1, rElFlex: 0.2, rWrX: 1.5, padOpen: 0.3, lShPitch: 0.8, lShAbd: 0.4, lElFlex: 0.5, lFootF: 0.24, rFootF: -0.14, rootF: 0.08 }, 'lin'],
   [0.36, { hipsDY: 0.1, spYaw: 0.2, spPitch: -0.1, rShYaw: 0.2, rShPitch: 1.75, rShAbd: 0.1, rElFlex: 0.45, rWrX: 0.8, lShPitch: 0.6, lShAbd: 0.4, lElFlex: 0.6, lFootF: 0.22, rootF: 0.1 }, 'out'],
   [0.62, SERVE_READY],
 ]);
@@ -333,17 +336,20 @@ export function splitStepPose(out, tau, land) {
 /** Stride geometry for a ground speed `sp` (m/s) travelling in the body direction (fc forward, lc to the right).
  *  A = half stride (m) the planted foot sweeps relative to the body, sigma = fraction of the cycle a foot is on the ground,
  *  D = ground distance covered by one full cycle (2 steps) = 2A/sigma, so that the stance foot's body-relative speed equals the ground speed. */
-export function gaitParams(sp, fc, lc) {
+export function gaitParams(sp, fc, lc, out = GAIT) {
   const s = Math.min(sp, 6);
   const sigma = lerp(0.64, 0.42, smoothstep(1.2, 5, s));
   const af = Math.abs(fc), al = Math.abs(lc);
   const Af = fc < 0 ? 0.28 : 0.40, Al = 0.2;                      // reach limits: backpedal steps are shorter, a shuffle stays inside shoulder-ish width
   let A = sigma * (0.4 + 0.3 * s) / 2;
   A = Math.min(A, af > 1e-3 ? Af / af : 9, al > 1e-3 ? Al / al : 9);
-  return { A: Math.max(0.05, A), sigma, D: Math.max(0.2, 2 * Math.max(0.05, A) / sigma) };
+  out.A = Math.max(0.05, A); out.sigma = sigma; out.D = Math.max(0.2, 2 * out.A / sigma);
+  return out;
 }
 
+const GAIT = { A: 0, sigma: 0, D: 1 };
 const tmp = new Float32Array(NCH);
+const SLUMP = [C.spPitch, C.hdPitch, C.rShPitch, C.rElFlex, C.rWrX, C.lShPitch, C.lElFlex];
 
 /** Evaluate the upper-body/stance pose for an animation. ctx: {phase (run cycle rad), speed} */
 export function evalAnim(out, name, t, side, ctx) {
@@ -412,39 +418,24 @@ export function evalAnim(out, name, t, side, ctx) {
     out[C.rShPitch] += 0.04 * sn(t * 1.4);
     // slump in smoothly (start from ready)
     const r = 1 - s;
-    for (const k of [C.spPitch, C.hdPitch, C.rShPitch, C.rElFlex, C.rWrX, C.lShPitch, C.lElFlex]) out[k] = lerp(out[k], READY[k], r * 0.7);
+    for (const k of SLUMP) out[k] = lerp(out[k], READY[k], r * 0.7);
   } else if (name === 'serve' || name === 'smash') {
     /* keyframed only */
   }
 }
 
-/** Replace legs by a planted-foot gait cycle. weight 0..1 blends over the pose's own stance.
- *  ctx: {phase (cycle angle, 0 = right foot furthest forward, advanced by ground distance / gait D), speed, fc, lc, sigma, A} */
+/** Body motion of the gait (hip bob, lean, hip twist) blended in by weight 0..1. The feet are stepped separately (rig.js).
+ *  ctx: {phase (cycle angle, 0 = right foot furthest forward, advanced by ground distance / gait D), speed, fc, lc} */
 export function applyLegCycle(P, ctx, weight) {
   if (weight <= 0.001) return;
   const sp = ctx.speed;
-  const g = gaitParams(sp, ctx.fc, ctx.lc);
-  const w = weight, sg = g.sigma, A = g.A;
+  const sg = gaitParams(sp, ctx.fc, ctx.lc).sigma, w = weight;
   const af = Math.abs(ctx.fc), al = Math.abs(ctx.lc);
   const phi = ctx.phase / (Math.PI * 2);
-  const H = Math.min(0.2, 0.05 + 0.022 * sp) * (0.35 + 0.65 * af) + 0.04 * al;      // swing-foot clearance
-  const foot = (off) => {
-    const q = (((phi + off) % 1) + 1) % 1;
-    if (q < sg) { const u = q / sg; return { s: A * (1 - 2 * u), lift: 0, u }; }       // stance: foot fixed on the ground, body passes over it
-    const u = (q - sg) / (1 - sg), e = u * u * (3 - 2 * u);
-    return { s: -A + 2 * A * e, lift: H * Math.sin(Math.PI * u) * (0.6 + 0.4 * Math.sin(Math.PI * u)), u };
-  };
-  const r = foot(0), l = foot(0.5);
   const fc = ctx.fc, lc = ctx.lc;
-  // lateral base widens with sideways speed so the trailing foot never has to cross the lead foot
-  const baseOut = 0.12 + 0.06 * al * Math.min(1, sp / 2);
-  const minOut = -0.05;
-  P[C.rFootF] = lerp(P[C.rFootF], r.s * fc, w);
-  P[C.lFootF] = lerp(P[C.lFootF], l.s * fc, w);
-  P[C.rFootL] = lerp(P[C.rFootL], r.lift, w);
-  P[C.lFootL] = lerp(P[C.lFootL], l.lift, w);
-  P[C.rFootOut] = lerp(P[C.rFootOut], Math.max(minOut, baseOut + r.s * lc), w);
-  P[C.lFootOut] = lerp(P[C.lFootOut], Math.max(minOut, baseOut - l.s * lc), w);
+  // wider base with sideways speed
+  const out = 0.05 * al * Math.min(1, sp / 2);
+  P[C.rFootOut] += w * out; P[C.lFootOut] += w * out;
   // hips: lowest at mid-stance, a touch of drive lean when sprinting forward, chest stays over the feet when backpedalling
   const ph2 = 4 * Math.PI * (phi - sg / 2);
   const sc = Math.min(1, sp / 4);

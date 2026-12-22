@@ -41,5 +41,7 @@ for (const r of rec) {
 }
 for (const id in stats) { const s = stats[id]; s.vs.sort((a, b) => a - b); const med = s.vs[s.vs.length >> 1], p75 = s.vs[Math.floor(s.vs.length * 0.75)];
   console.log(`player ${id}: median ${med.toFixed(2)} p75 ${p75.toFixed(2)}; planted+moving frames ${s.n}, mean foot slide ${(s.sum / s.n).toFixed(2)} m/s (body ${(s.sp / s.n).toFixed(2)}), >0.5 m/s in ${(100 * s.big / s.n).toFixed(0)}%`); }
+const all = Object.values(stats).flatMap((s) => s.vs).sort((a, b) => a - b);
+console.log(`all: n ${all.length} median ${all[all.length >> 1].toFixed(2)} p90 ${all[Math.floor(all.length * 0.9)].toFixed(2)} m/s`);
 console.log('ymin', ymin.toFixed(3));
 await t.close();

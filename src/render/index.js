@@ -1,10 +1,10 @@
 // View: Three.js renderer for the pickleball sim. Reads state + events, never mutates them.
 import * as THREE from 'three';
-import { buildCourt } from './court.js';
+import { buildCourt, SUN_DIR, SKY } from './court.js';
 import { createCharacter, setCharacterQuality, HIP_H, ANK } from './character.js';
 import { createEffects } from './effects.js';
-import { evalAnim, applyLegCycle, splitStepPose, gaitParams, warpSwingTime, NCH, ANIM_DURATION, C, STROKE_NAMES, POSE_CONTACT, evalVariant, setStrokeAnchors } from './pose.js';
-const C_hipsDY = C.hipsDY, C_rootY = C.rootY;
+import { createRigState, reachBody, plantFeet, reachArm } from './rig.js';
+import { evalAnim, applyLegCycle, splitStepPose, gaitParams, heightWeights, warpSwingTime, NCH, ANIM_DURATION, C, STROKE_NAMES, POSE_CONTACT, evalVariant, setStrokeAnchors, getStrokeAnchors } from './pose.js';
 import { clamp, damp, lerp, smoothstep, angleDiff } from './util.js';
 
 // low = genuinely cheap (phones): 512 px shadow map with plain PCF, ~15 % of the crowd (animated at a lower rate), small particle pool,
@@ -14,6 +14,29 @@ const QUALITY = {
   medium: { shadow: 1024, pr: 1.25, crowd: 'medium', shadowType: THREE.PCFSoftShadowMap, shadowEvery: 1 },
   low: { shadow: 512, pr: 1, crowd: 'low', shadowType: THREE.PCFShadowMap, shadowEvery: 2 },   // shadowEvery: the shadow map is redrawn every Nth frame (players move slowly relative to 60 fps)
 };
+const SHADOW_INTENSITY = 0.82;   // a little sky light stays visible inside the shadows
+const ENV_INTENSITY = 0.4;
+
+/** image-based light from a tiny procedural sky (gradient, lawn-coloured ground, sun): gives skin, paddles and the court believable reflections */
+function buildEnvironment(renderer) {
+  const env = new THREE.Scene();
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false,
+    uniforms: { top: { value: new THREE.Color(SKY.top) }, hor: { value: new THREE.Color(SKY.hor) }, gnd: { value: new THREE.Color('#6d7a5c') }, sun: { value: SUN_DIR } },
+    vertexShader: 'varying vec3 vD; void main(){ vD = position; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
+    fragmentShader: `varying vec3 vD; uniform vec3 top; uniform vec3 hor; uniform vec3 gnd; uniform vec3 sun;
+      void main(){ vec3 d = normalize(vD);
+        vec3 c = d.y > 0.0 ? mix(hor, top, smoothstep(0.0, 0.7, d.y)) : mix(hor, gnd, smoothstep(0.0, 0.25, -d.y));
+        c += vec3(1.0, 0.9, 0.7) * (pow(max(dot(d, sun), 0.0), 200.0) * 6.0);
+        gl_FragColor = vec4(c, 1.0); }`,
+  });
+  const geo = new THREE.SphereGeometry(10, 24, 16);
+  env.add(new THREE.Mesh(geo, mat));
+  const pm = new THREE.PMREMGenerator(renderer);
+  const rt = pm.fromScene(env, 0.02);
+  pm.dispose(); geo.dispose(); mat.dispose();
+  return rt;
+}
 const FAULT_TEXT = { out: 'OUT!', net: 'NET!', doubleBounce: '2 BOUNCES!', kitchen: 'KITCHEN!', twoBounceRule: 'TWO-BOUNCE!', serveShort: 'SHORT!', serveWrongCourt: 'WRONG COURT!', bodyHit: 'BODY HIT!' };
 const SWING_LEG_MIX = { drive: 0.4, drop: 0.35, dink: 0.3, lob: 0.35, volley: 0.45, smash: 0.12, serve: 0.15, serveReady: 0.3, celebrate: 0.1, dejected: 0.25, ready: 1, run: 1, idle: 1 };
 
@@ -25,17 +48,27 @@ export function createView(canvas, opts = {}) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: opts.antialias !== false, powerPreference: 'high-performance', preserveDrawingBuffer: !!opts.preserveDrawingBuffer });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.05;
+  renderer.toneMappingExposure = 1.08;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = QUALITY[quality].shadowType;
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.Fog('#d9e9f6', 60, 190);
+  scene.fog = new THREE.Fog(SKY.hor, 45, 180);
+  scene.environmentIntensity = ENV_INTENSITY;
   const camera = new THREE.PerspectiveCamera(40, 16 / 10, 0.1, 600);
 
   const court = buildCourt(scene, QUALITY[quality].crowd);
   court.setLowPower(quality === 'low');
   const fx = createEffects(scene, quality);
+  let envRT = null;   // built once, on the first medium / high use; low never samples it
+  function applyEnvironment() {
+    const on = quality !== 'low';
+    if (on && !envRT) envRT = buildEnvironment(renderer);
+    scene.environment = on ? envRT.texture : null;
+    court.setEnvLit(on);
+  }
+  applyEnvironment();
+  court.sun.shadow.intensity = SHADOW_INTENSITY;
   court.sun.shadow.mapSize.set(QUALITY[quality].shadow, QUALITY[quality].shadow);
   // Adaptive-quality knobs driven by the frame-time governor (src/render/governor.js): pr scales the pixel ratio, shadow is 'full' | 'half' | 'off'.
   const adapt = { pr: 1, shadow: 'full' };
@@ -69,7 +102,7 @@ export function createView(canvas, opts = {}) {
       if (!anchorsDone) calibrateAnchors(ch);
       players.set(p.id, {
         id: p.id, ch, q: quality, handed: p.handed, human: humanRing, team: p.team, P: new Float32Array(NCH), last: new Float32Array(NCH), from: null,
-        name: null, lastT: 0, phase: 0, speed: 0, fc: 0, lc: 0, facing: 0, ghost: 1, ghostT: 1, first: true,
+        rig: createRigState(), fromBuf: new Float32Array(NCH), oppName: [], oppT: [], lastX: null, lastZ: 0, name: null, lastT: 0, blendBase: 0, blendDur: 0.2, phase: 0, speed: 0, fc: 0, lc: 0, facing: 0, ghost: 1, ghostT: 1, first: true,
       });
     }
   }
@@ -77,20 +110,36 @@ export function createView(canvas, opts = {}) {
   // Measure, on the real character, where the paddle face is at the contact key of every low / mid / high stroke variant, so the
   // height blend (pose.js heightWeights) puts the paddle at the ball whatever the body proportions are.
   let anchorsDone = false, anchorH = 1;
+  const contactPos = {};
+  const DEF_AT = [0.45, 1.0, -0.45];
+  /** paddle-face position of the contact pose for this player and swing, relative to the root (player facing -z) */
+  function anchor(r, a, out) {
+    const h = (r.ch.look && r.ch.look.height) || 1, mir = r.handed === 'L' ? -1 : 1;
+    const t = contactPos[a.name] && contactPos[a.name][a.side === 'backhand' ? 'backhand' : 'forehand'];
+    if (!t) return out.set(DEF_AT[0] * mir * h, DEF_AT[1] * h, DEF_AT[2] * h);
+    const an = getStrokeAnchors()[a.name];
+    const w = heightWeights(r.cyS === undefined ? undefined : r.cyS * anchorH / h, an && an[a.side === 'backhand' ? 'backhand' : 'forehand']);
+    const lo = t.low, md = t.mid, hi = t.high;
+    out.x = (lo[0] * w.low + md[0] * w.mid + hi[0] * w.high) * mir * h;
+    out.y = (lo[1] * w.low + md[1] * w.mid + hi[1] * w.high) * h;
+    out.z = (lo[2] * w.low + md[2] * w.mid + hi[2] * w.high) * h;
+    return out;
+  }
   function calibrateAnchors(ch) {
     anchorsDone = true; anchorH = (ch.look && ch.look.height) || 1;
     try {
       const P = new Float32Array(NCH), anch = {}, env = { lookAt: null, time: 0, dt: 0, emotion: 'neutral', animName: 'ready', animT: 0, ghost: 1 };
-      const y = new THREE.Vector3();
+      const y = new THREE.Vector3(), mir = ch.body.scale.x < 0 ? -1 : 1;
       ch.root.position.set(0, 0, 0); ch.root.rotation.y = 0;
-      for (const n of [...STROKE_NAMES, 'smash']) {
-        anch[n] = {};
+      for (const n of [...STROKE_NAMES, 'smash', 'serve']) {
+        anch[n] = {}; contactPos[n] = {};
         for (const sd of ['forehand', 'backhand']) {
-          const o = {};
+          const o = {}, at = contactPos[n][sd] = {};
           for (const v of ['low', 'mid', 'high']) {
             evalVariant(P, n, sd, v, POSE_CONTACT[n]);
             ch.apply(P, env); ch.root.updateMatrixWorld(true);
             ch.paddleFace.getWorldPosition(y); o[v] = y.y;
+            at[v] = [mir * y.x / anchorH, y.y / anchorH, y.z / anchorH];      // right-handed, height 1
           }
           anch[n][sd] = o;
         }
@@ -105,13 +154,13 @@ export function createView(canvas, opts = {}) {
     if (state && !r.first && dt < 0.2 && r.speed < 2.2 && (a.name === 'ready' || a.name === 'run' || a.name === 'idle')) {
       for (const o of state.players) {
         if (o.team === st.team) continue;
-        const oa = o.anim, prev = r.oppSeen ? r.oppSeen[o.id] : undefined;
+        const oa = o.anim, prev = r.oppName[o.id];
         const sw = oa && SWING_ANIMS.has(oa.name);
-        if (sw && (!prev || prev.name !== oa.name || oa.t < prev.t - 1e-4) && oa.t < 0.12 && !(r.split && clockT - r.split.t0 < 0.5)) {
+        if (sw && (prev !== oa.name || oa.t < r.oppT[o.id] - 1e-4) && oa.t < 0.12 && !(r.split && clockT - r.split.t0 < 0.5)) {
           const rem = oa.tc !== undefined ? oa.tc - oa.t : (oa.name === 'serve' ? 0.2 : 0.18) - oa.t;
           r.split = { t0: clockT, land: clamp(rem + 0.01, 0.1, 0.45) };
         }
-        (r.oppSeen || (r.oppSeen = {}))[o.id] = sw ? { name: oa.name, t: oa.t } : null;
+        r.oppName[o.id] = sw ? oa.name : null; r.oppT[o.id] = sw ? oa.t : 0;
       }
     }
     if (r.split && !(a.name === 'ready' || a.name === 'run' || a.name === 'idle')) r.split = null;
@@ -130,17 +179,21 @@ export function createView(canvas, opts = {}) {
     if (tp || ty || tr) {
       const hipY = HIP_H - P[C.hipsDY] - ANK;
       const cy = Math.cos(ty), sy = Math.sin(ty), cp = Math.cos(tp), sp = Math.sin(tp), cr = Math.cos(tr), sr = Math.sin(tr);
-      for (const [F, L, O, sx] of [[C.rFootF, C.rFootL, C.rFootOut, 1], [C.lFootF, C.lFootL, C.lFootOut, -1]]) {
-        let X = sx * (0.088 + P[O]), Y = -(hipY - P[L]), Z = -P[F];
-        let x = X * cy - Z * sy, z = X * sy + Z * cy; X = x; Z = z;            // undo yaw
-        let y = Y * cp + Z * sp; z = -Y * sp + Z * cp; Y = y; Z = z;           // undo pitch
-        x = X * cr + Y * sr; y = -X * sr + Y * cr; X = x; Y = y;               // undo roll
-        _Pc[F] = -Z; _Pc[L] = hipY + Y; _Pc[O] = sx * X - 0.088;
-      }
+      tiltFoot(P, C.rFootF, C.rFootL, C.rFootOut, 1, hipY, cy, sy, cp, sp, cr, sr);
+      tiltFoot(P, C.lFootF, C.lFootL, C.lFootOut, -1, hipY, cy, sy, cp, sp, cr, sr);
     }
     ch.apply(_Pc, env);
   }
+  function tiltFoot(P, F, L, O, sx, hipY, cy, sy, cp, sp, cr, sr) {
+    let X = sx * (0.088 + P[O]), Y = -(hipY - P[L]), Z = -P[F];
+    let x = X * cy - Z * sy, z = X * sy + Z * cy; X = x; Z = z;            // undo yaw
+    let y = Y * cp + Z * sp; z = -Y * sp + Z * cp; Y = y; Z = z;           // undo pitch
+    x = X * cr + Y * sr; y = -X * sr + Y * cr; X = x; Y = y;               // undo roll
+    _Pc[F] = -Z; _Pc[L] = hipY + Y; _Pc[O] = sx * X - 0.088;
+  }
 
+  const LOCO = (n) => n === 'ready' || n === 'run';
+  const _actx = {}, _gctx = {};
   function poseOne(r, st, dt, state) {
     const a = st.anim || { name: 'ready', t: 0, side: 'forehand' };
     const ch = r.ch;
@@ -161,9 +214,9 @@ export function createView(canvas, opts = {}) {
     r.gs = sp;       // raw ground speed drives the stride geometry (the foot must sweep back at exactly this speed)
     // gait phase advances with the ground distance actually covered (cycle length D from the gait geometry), so the planted
     // foot's world position stays put: no skating whatever the speed or direction
-    let ds = r.lastPos ? Math.hypot(st.pos.x - r.lastPos.x, st.pos.z - r.lastPos.z) : 0;
+    let ds = r.lastX !== null ? Math.hypot(st.pos.x - r.lastX, st.pos.z - r.lastZ) : 0;
     if (ds > 0.6 || dt > 0.2) ds = 0;
-    r.lastPos = { x: st.pos.x, z: st.pos.z };
+    r.lastX = st.pos.x; r.lastZ = st.pos.z;
     r.phase += Math.PI * 2 * ds / gaitParams(Math.max(r.gs, 0.3), r.fc, r.lc).D;
 
     const P = r.P;
@@ -174,66 +227,30 @@ export function createView(canvas, opts = {}) {
     if (a.cy === undefined) r.cyS = undefined;
     else if (r.cyS === undefined || a.t < r.lastT - 1e-4 || r.first || dt > 0.2) r.cyS = a.cy;
     else r.cyS += (a.cy - r.cyS) * damp(24, dt);
-    evalAnim(P, a.name, pt, a.side, { phase: r.phase, speed: Math.max(r.speed, 0.5), fc: r.fc, lc: r.lc, cy: r.cyS === undefined ? undefined : r.cyS * anchorH / ((r.ch.look && r.ch.look.height) || 1) });
+    _actx.phase = r.phase; _actx.speed = Math.max(r.speed, 0.5); _actx.fc = r.fc; _actx.lc = r.lc;
+    _actx.cy = r.cyS === undefined ? undefined : r.cyS * anchorH / ((r.ch.look && r.ch.look.height) || 1);
+    evalAnim(P, a.name, pt, a.side, _actx);
     const weight = smoothstep(0.2, 1.5, r.speed) * (SWING_LEG_MIX[a.name] ?? 1);
-    applyLegCycle(P, { phase: r.phase, speed: Math.max(r.gs, 0.3), fc: r.fc, lc: r.lc }, weight);
+    _gctx.phase = r.phase; _gctx.speed = Math.max(r.gs, 0.3); _gctx.fc = r.fc; _gctx.lc = r.lc;
+    applyLegCycle(P, _gctx, weight);                   // body motion of the gait; the feet themselves are stepped by rig.plantFeet
     splitStep(r, st, a, dt, state);
 
     // crossfade from the previous final pose when the animation changes (or restarts)
-    const LOCO = (n) => n === 'ready' || n === 'run';
     if (r.name !== a.name || a.t < r.lastT - 1e-4) {
-      if (!r.first && !(LOCO(r.name) && LOCO(a.name))) r.from = r.last.slice();   // ready <-> run is one continuous blend
+      // a ready <-> run flip in the middle of a blend must not restart it (anim.t starts again at 0)
+      if (!r.first && LOCO(r.name) && LOCO(a.name)) r.blendBase += r.lastT;
+      else r.blendBase = 0;
+      if (!r.first && !(LOCO(r.name) && LOCO(a.name))) { r.fromBuf.set(r.last); r.from = r.fromBuf; }   // ready <-> run is one continuous blend
       r.blendDur = (a.name === 'ready' || a.name === 'run' || a.name === 'idle') ? 0.2 : (a.name === 'celebrate' || a.name === 'dejected') ? 0.24 : a.name === 'serveReady' ? 0.3 : 0.1;
     }
     r.name = a.name; r.lastT = a.t;
     if (r.from) {
-      const u = a.t / r.blendDur;
+      const u = (r.blendBase + a.t) / r.blendDur;
       if (u >= 1) r.from = null;
       else { const w = u * u * (3 - 2 * u); for (let i = 0; i < NCH; i++) P[i] = r.from[i] + (P[i] - r.from[i]) * w; }
     }
     r.last.set(P);
     return a;
-  }
-
-  // Contact snap: the sim lets the ball be struck anywhere inside the player's reach, the keyframed poses only know one
-  // paddle position. Around the contact time, lunge the body (and crouch / rise) so the paddle face really is at the ball.
-  const SNAP_ANIMS = new Set(['drive', 'drop', 'dink', 'lob', 'volley', 'smash', 'serve']);
-  const _pf = new THREE.Vector3(), _tg = new THREE.Vector3();
-  function snapPaddle(r, st, a, ball, state, env) {
-    r.snap = 0;
-    if (!SNAP_ANIMS.has(a.name) || a.tc === undefined || !ball || ball.visible === false) return;
-    const x = a.t - a.tc;
-    const w = x < 0 ? smoothstep(-0.13, -0.015, x) : 1 - smoothstep(0.03, 0.17, x);
-    if (w <= 0.001) return;
-    const tick0 = (state.tick || 0) - Math.round(a.t * 120);
-    const cp = r.contactPos && r.contactTick >= tick0 - 2 ? r.contactPos : null;
-    if (a.hit && !cp) _tg.set(ball.pos.x, ball.pos.y, ball.pos.z);       // contact seen but event missed (first frame / replay seek)
-    else if (a.hit) _tg.copy(cp);
-    else _tg.set(ball.pos.x, ball.pos.y, ball.pos.z);
-    const ch = r.ch;
-    ch.root.position.set(st.pos.x, 0, st.pos.z); ch.root.rotation.y = -r.facing;
-    ch.root.updateMatrixWorld(true);
-    ch.paddleFace.getWorldPosition(_pf);
-    let dx = _tg.x - _pf.x, dz = _tg.z - _pf.z, dy = _tg.y - _pf.y;
-    const hd = Math.hypot(dx, dz), cap = 1.0;
-    r.gap = { dy, hd };   // authored-pose error before the snap (debug / playtests)
-    if (hd > cap) { dx *= cap / hd; dz *= cap / hd; }
-    const k = w * 0.92;
-    // The authored low / mid / high stroke variants (pose.js, driven by anim.cy) already put the paddle near the ball; this only
-    // trims the last few centimetres.
-    // (smash / serve have a single authored contact height, so they keep the full crouch / rise compensation)
-    const full = a.name === 'smash' || a.name === 'serve';
-    if (dy < 0) {
-      // crouch to reach a lower ball, but never past a lunge depth (hips >= ~0.6 m, knees well off the court): the rest is a hip hinge
-      const want = Math.min(full ? 0.42 : 0.16, -dy * (full ? 0.75 : 0.4)) * k;
-      const room = full ? 9 : Math.max(0, 0.32 - r.P[C_hipsDY]);
-      const c = Math.min(want, room);
-      r.P[C_hipsDY] += c;
-      if (!full && want > c) { const h = Math.min(0.55, (want - c) * 3.2); r.P[C.spPitch] -= h; r.P[C.hdPitch] += h * 0.7; }
-    } else r.P[C_rootY] += Math.min(full ? 0.35 : 0.14, dy * (full ? 0.6 : 0.4)) * k;
-    ch.root.position.x += dx * k; ch.root.position.z += dz * k;
-    r.snap = k;
-    applyPose(ch, r.P, { ...env, dt: 0 });
   }
 
   // ------------------------------------------------------------ cameras
@@ -317,6 +334,7 @@ export function createView(canvas, opts = {}) {
 
   // ------------------------------------------------------------ API
   const _pt = new THREE.Vector3(), _look = new THREE.Vector3(), _lk = new THREE.Vector3();
+  const _env = {};
   const _hd = new THREE.Vector3(), _ft = new THREE.Vector3(), _sd = new THREE.Vector3(), _c0 = new THREE.Vector3(), _bp = new THREE.Vector3();
   const view = {
     renderer, scene, camera, _players: players,
@@ -365,9 +383,14 @@ export function createView(canvas, opts = {}) {
           if (bv && !(a.hit && a.t - a.tc < 0.16 && r.contactPos)) lookAt.set(_look.x + bv.x * 0.04, _look.y + bv.y * 0.04, _look.z + bv.z * 0.04);
           else if (r.contactPos && a.hit && a.t - a.tc < 0.16) lookAt.copy(r.contactPos);
         }
-        const env = { lookAt, time: state.time || 0, dt, emotion: st.emotion, animName: a.name, animT: a.t, ghost: r.ghost };
+        const env = _env;
+        env.lookAt = lookAt; env.time = state.time || 0; env.dt = dt; env.emotion = st.emotion; env.animName = a.name; env.animT = a.t; env.ghost = r.ghost;
         applyPose(ch, r.P, env);
-        snapPaddle(r, st, a, ball, state, env);
+        // contact reach: the sim lets the ball be struck anywhere inside the player's reach, the keyed poses only know one paddle
+        // position -> turn / lunge the body, keep the feet planted, then solve the paddle arm onto the ball (rig.js)
+        if (reachBody(r, st, a, ball, state, dt, anchor)) { env.dt = 0; applyPose(ch, r.P, env); }
+        plantFeet(r, dt);
+        reachArm(r, a, dt);
         if (ch.ring) {
           // timing cue: 0 idle (yellow) · 1 ball approaching (amber, wider) · 2 swing NOW (green, pulsing) · 3 swing would be a fault (red)
           let p = 1 + 0.06 * Math.sin(clockT * 5), col = 0xffe14a, op = 0.9, fop = 0.16;
@@ -383,6 +406,7 @@ export function createView(canvas, opts = {}) {
       }
       fx.setBall(ball, dt, camera);
       if (ballVisible) lastBallPos.copy(_look);
+      court.fitShadow(state.players);
       court.update(dt, clockT);
       fx.update(dt, camera);
       shake *= Math.exp(-7 * dt);
@@ -442,7 +466,7 @@ export function createView(canvas, opts = {}) {
     setCameraOverride(o) { camOverride = o; if (!o) camInit = false; },
     setQuality(q) {
       if (!QUALITY[q]) return;
-      quality = q; setCharacterQuality(q); if (lastState && lastState.players) ensurePlayers(lastState.players); court.setShadowSize(QUALITY[q].shadow); court.rebuildCrowd(QUALITY[q].crowd); court.setLowPower(q === 'low'); fx.setQuality(q);
+      quality = q; setCharacterQuality(q); if (lastState && lastState.players) ensurePlayers(lastState.players); court.setShadowSize(QUALITY[q].shadow); court.rebuildCrowd(QUALITY[q].crowd); court.setLowPower(q === 'low'); fx.setQuality(q); applyEnvironment();
       if (renderer.shadowMap.type !== QUALITY[q].shadowType) {
         renderer.shadowMap.type = QUALITY[q].shadowType;
         scene.traverse((o) => { const m = o.material; if (m) for (const x of [].concat(m)) x.needsUpdate = true; });   // shadow shaders differ per filter
@@ -460,7 +484,7 @@ export function createView(canvas, opts = {}) {
       const e = shadowEvery(), sh = renderer.shadowMap, sun = court.sun;
       if (e === 0) { if (shadowOn) { shadowOn = false; sun.shadow.intensity = 0; sh.autoUpdate = false; } }
       else {
-        if (!shadowOn) { shadowOn = true; sun.shadow.intensity = 1; shadowFrame = 0; }
+        if (!shadowOn) { shadowOn = true; sun.shadow.intensity = SHADOW_INTENSITY; shadowFrame = 0; }
         if (e === 1) sh.autoUpdate = true;
         else { sh.autoUpdate = false; if (shadowFrame++ % e === 0 || !sun.shadow.map) sh.needsUpdate = true; }
       }
@@ -476,7 +500,7 @@ export function createView(canvas, opts = {}) {
     adaptState() { return { pr: adapt.pr, shadow: adapt.shadow, quality, pixelRatio: renderer.getPixelRatio(), canvas: [renderer.domElement.width, renderer.domElement.height], shadowEvery: shadowEvery(), shadowBox: court.shadowBox, info: { calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures, programs: renderer.info.programs ? renderer.info.programs.length : 0 } }; },
     dispose() {
       for (const r of players.values()) r.ch.dispose();
-      players.clear(); renderer.dispose();
+      players.clear(); if (envRT) envRT.dispose(); renderer.dispose();
     },
   };
   view.resize();

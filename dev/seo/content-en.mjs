@@ -30,7 +30,7 @@ export const en = {
       title: 'How to Play Pickle Ball Dual: Controls, Shots, Timing',
       description: 'Pickle Ball Dual controls and tips: WASD to move, Space/J/K/L for drive, drop, dink and lob, the foot-ring timing colours and DUPR 3.0–6.0 levels.',
       h1: 'How to Play Pickle Ball Dual: Controls, Shots and Timing',
-      lede: 'Pickle Ball Dual is played with the keyboard on a computer (<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to move, <kbd>Space</kbd> to drive, and <kbd>J</kbd> <kbd>K</kbd> <kbd>L</kbd> for the drop, dink and lob) or with on-screen touch controls on a phone or tablet. This guide covers every control, every shot, the foot-ring timing colours, the game modes and the four DUPR difficulty levels.',
+      lede: 'Pickle Ball Dual is played with the keyboard on a computer (<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to move, <kbd>Space</kbd> to drive, and <kbd>J</kbd> <kbd>K</kbd> <kbd>L</kbd> for the drop, dink and lob) or with on-screen touch controls on a phone or tablet. This guide covers every control, every shot, the foot-ring timing colours, the game modes and the DUPR difficulty levels (3.0 to 6.0 in half steps), AI play styles, shot tips and match stats.',
       howto: {
         name: 'How to play Pickle Ball Dual',
         description: 'Start and win your first match of Pickle Ball Dual, the free 3D pickleball game in your browser.',
@@ -45,11 +45,11 @@ export const en = {
       },
       body: `
 <h2 id="start">How do I start a match?</h2>
-<p>Open the game, press <b>Play</b>, choose Doubles or Singles, a scoring system and the opponents' DUPR level (3.0, 4.0, 5.0 or 6.0), then press <b>Start match</b>. It runs in your browser, with no download and no sign-up.</p>
+<p>Open the game, press <b>Play</b>, choose Doubles or Singles, a scoring system and the opponents' DUPR level (3.0 to 6.0 in half steps), then press <b>Start match</b>. It runs in your browser, with no download and no sign-up.</p>
 <ol class="steps">
 <li><b>Open the game and press Play</b> in a modern browser such as Chrome or Safari, on a computer, phone or tablet.</li>
 <li><b>Choose mode and scoring:</b> Doubles (you and an AI partner against two AI opponents) or Singles, then Traditional scoring (to 11) or Rally scoring (to 15).</li>
-<li><b>Choose the opponent level:</b> DUPR 3.0, 4.0, 5.0 or 6.0 (plus your partner's level in doubles), your paddle hand and graphics quality, then press Start match.</li>
+<li><b>Choose the opponent level:</b> DUPR 3.0, 3.5, 4.0, 4.5, 5.0, 5.5 or 6.0 (plus your partner's level in doubles), your paddle hand and graphics quality, then press Start match.</li>
 <li><b>Serve:</b> press <kbd>Space</kbd> for a fast deep serve (<kbd>J</kbd> or <kbd>K</kbd> for a soft serve, <kbd>L</kbd> for a lob serve). Hold <kbd>A</kbd> or <kbd>D</kbd> as you serve to aim left or right.</li>
 <li><b>Return and rally:</b> let the serve bounce before you return it. Move with WASD and press a hit key when the ring under your feet turns green; lime is perfect timing.</li>
 <li><b>Win the game:</b> move up to the kitchen line, use drops and dinks, and attack high balls with a smash. In traditional scoring the first side to 11 wins by 2; in rally scoring the first to 15 wins by 2.</li>
@@ -137,7 +137,7 @@ ${ringTable}
 <p>Yes. Before each serve an English referee voice calls the score ("four, two, one", or "zero, zero, two" at the start of a doubles game) and the call is also shown on screen. It also announces side outs, second servers, points, faults and game point. You can turn the voice off in Settings.</p>
 
 <h2 id="dupr">What do the DUPR difficulty levels mean?</h2>
-<p>DUPR (Dynamic Universal Pickleball Rating) is a real-world skill rating that runs from about 2.0 to 8.0. Pickle Ball Dual borrows four levels (3.0, 4.0, 5.0 and 6.0) as presets for how strongly the AI plays: a higher level moves faster, reacts sooner, makes fewer errors and plays smarter.</p>
+<p>DUPR (Dynamic Universal Pickleball Rating) is a real-world skill rating that runs from about 2.0 to 8.0. Pickle Ball Dual offers seven presets, 3.0, 3.5, 4.0, 4.5, 5.0, 5.5 and 6.0, for how strongly the AI plays: a higher level moves faster, reacts sooner, makes fewer errors, plays longer kitchen exchanges and picks smarter shots. A half step sits between its two neighbours.</p>
 <div class="tablewrap"><table>
 <caption class="sr">DUPR difficulty levels</caption>
 <thead><tr><th scope="col">Level</th><th scope="col">Skill</th><th scope="col">How the AI plays</th></tr></thead>
@@ -148,6 +148,27 @@ ${ringTable}
 <tr><th scope="row">6.0</th><td>Expert</td><td>Very fast, reacts in roughly 0.12 s and rarely misses. Changes pace, speeds the ball up at your body, takes the net and often goes for an ATP.</td></tr>
 </tbody></table></div>
 <p>These are AI presets, not an official rating: playing here does not change anyone's real DUPR. Your own player moves at about the speed of a 4.5 player.</p>
+
+<h3 id="upsets">Can a weaker team beat a stronger one?</h3>
+<p>Yes. A team half a level or one level stronger wins more rallies, but not all of them, and each team has better and worse days, so the weaker side still takes a game now and then. Rallies get longer as the level rises, with real dink exchanges at 5.0 and 6.0.</p>
+
+<h2 id="styles">What play styles do the AI players have?</h2>
+<p>Each AI player gets one of four styles for the match. The game shows it in a small card before each serve.</p>
+<div class="tablewrap"><table>
+<caption class="sr">AI play styles</caption>
+<thead><tr><th scope="col">Style</th><th scope="col">How they play</th><th scope="col">How to answer</th></tr></thead>
+<tbody>
+<tr><th scope="row">All-rounder</th><td>Mixes every shot.</td><td>Play your own game and wait for a high ball.</td></tr>
+<tr><th scope="row">Banger</th><td>Drives hard and speeds the ball up early, sometimes at your body.</td><td>Stay calm and reset softly with a drop or dink.</td></tr>
+<tr><th scope="row">Dinker</th><td>Patient soft game, moving you from corner to corner.</td><td>Keep the ball low and attack only the high one.</td></tr>
+<tr><th scope="row">Lobber</th><td>Likes to lob over you.</td><td>Be ready to step back, and smash short lobs.</td></tr>
+</tbody></table></div>
+
+<h2 id="shot-tips">What do the shot tips mean?</h2>
+<p>When contact height matters, a short note appears as you hit: <b>Low ball drive: risky</b> when you drive a ball below the net (lift it with a dink or drop), <b>Put-away!</b> when you attack a high ball, and <b>High ball: hit it down</b> when you play a soft shot from a high ball. The first few times in a session a one-line coaching tip comes with it. Turn <b>Shot tips</b> off in Settings if you prefer a clean screen.</p>
+
+<h2 id="stats">What statistics do I get after a match?</h2>
+<p>The game-over screen compares both teams: rallies won, winners, aces, unforced and forced errors, faults by type, kitchen violations, shot mix (drive, drop, dink, lob, smash), the longest rally and the average rally length.</p>
 
 <h2 id="tips">What tips help a beginner win?</h2>
 <p>Start against 3.0 opponents, let the serve and return bounce, get to the kitchen line, and be patient: most points are won by the side that makes fewer mistakes.</p>
@@ -293,7 +314,7 @@ ${ringTable}
         ['What is the kitchen in pickleball?', 'The kitchen, or non-volley zone, is the 7 ft (2.13 m) area on each side of the net where you may not hit the ball out of the air. You may stand in it, and you may hit a ball that has bounced there. Its lines count as part of the kitchen.'],
         ['What is a dink in pickleball?', 'A dink is a soft, low shot that lands in the opponent\'s kitchen so they cannot attack it. Players trade dinks from the kitchen line until someone pops up a high ball to smash. In the game you dink with the K key.'],
         ['What is an ATP shot in pickleball?', 'An ATP, or around-the-post shot, is hit around the outside of the net post instead of over the net, so it may pass below net height. It is legal if it lands in the opponent\'s court. In Pickle Ball Dual it happens automatically when you reach a wide ball near the net.'],
-        ['What is DUPR?', 'DUPR stands for Dynamic Universal Pickleball Rating, a skill rating for pickleball players that runs from about 2.0 to 8.0. Pickle Ball Dual uses four levels (3.0, 4.0, 5.0 and 6.0) to set how strong the AI plays; it is not an official rating and does not change your real DUPR.'],
+        ['What is DUPR?', 'DUPR stands for Dynamic Universal Pickleball Rating, a skill rating for pickleball players that runs from about 2.0 to 8.0. Pickle Ball Dual uses seven levels (3.0 to 6.0 in half steps) to set how strong the AI plays; it is not an official rating and does not change your real DUPR.'],
         ['Which DUPR level should I choose?', 'Start at 3.0 to learn the controls: that AI is slow and makes many errors. Move up to 4.0 when you win comfortably, and try 5.0 and 6.0 when you want fast, patient opponents that attack high balls and rarely make errors.'],
         ['What is the difference between traditional and rally scoring?', 'In traditional (side-out) scoring only the serving side can score and games go to 11, win by 2, with two servers per turn in doubles. In rally scoring every rally gives a point to its winner and the game here goes to 15, win by 2.'],
         ['Does Pickle Ball Dual follow the real pickleball rules?', 'Mostly. It implements the diagonal serve, the two-bounce rule, the kitchen, the common faults, side-out and rally scoring and the 0-0-2 start. It simplifies a few details: kitchen momentum is a 0.6 second window, and it has no end changes, time-outs or net-touch faults.'],
@@ -306,7 +327,7 @@ ${ringTable}
 
   // llms.txt copy
   llms: {
-    summary: 'Pickle Ball Dual is a free 3D pickleball game that runs in a web browser on desktop (keyboard) and on phones and tablets (touch controls). You play singles or doubles against AI opponents at DUPR levels 3.0, 4.0, 5.0 and 6.0, with real pickleball rules. No install, no sign-up, no online multiplayer.',
+    summary: 'Pickle Ball Dual is a free 3D pickleball game that runs in a web browser on desktop (keyboard) and on phones and tablets (touch controls). You play singles or doubles against AI opponents at DUPR levels 3.0 to 6.0 in half steps, with real pickleball rules. No install, no sign-up, no online multiplayer.',
     facts: [
       'Modes: doubles (you plus an AI partner vs two AI opponents) or singles (you vs one AI).',
       'Scoring: traditional side-out scoring to 11 (win by 2, doubles start at 0-0-2, server 1 and server 2) or rally scoring to 15 (win by 2).',

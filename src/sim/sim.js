@@ -1,7 +1,7 @@
 import { COURT, DT, TIMING, REACH, SMASH_Y } from './constants.js';
 import { nextRand, nextGauss, seedToState } from './rng.js';
 import { stepFlight, netCrossing, bounceVel, trace, predictPath } from './physics.js';
-import { planShot } from './shots.js';
+import { planShot, formOf } from './shots.js';
 import { heightBand } from './height.js';
 import { initHalves, initScore, assignServe, resolveRally, callWords } from './rules.js';
 import { clamp, sideSign, worldSign, maxSpeed, reachDist, angleDiff, inKitchen } from './util.js';
@@ -392,7 +392,7 @@ function contactHit(sim, p, sw, dmin) {
   const ctx = {
     P: { x: b.pos.x, y: b.pos.y, z: b.pos.z }, team: p.team, shot: sw.shot, aim: sw.aim, tx: sw.tx,
     power: sw.power, dupr: p.dupr, isReturn: s.rally.hits === 1, human: p.controller !== 'ai', singles: s.config.mode === 'singles', stretch, tq, inSpeed,
-    moveSpeed: Math.hypot(p.vel.x, p.vel.z), volley: isVolley, fatigue: p.controller === 'ai' ? s.rally.hits : 0,
+    moveSpeed: Math.hypot(p.vel.x, p.vel.z), volley: isVolley, form: formOf(s.config.seed, p.team), fatigue: p.controller === 'ai' ? s.rally.hits : 0,
   };
   let plan = null;
   if (Math.abs(p.pos.x) > 3.45 && Math.abs(p.pos.z) < 2.9 && Math.abs(b.pos.x) > COURT.postX + 0.05) {
@@ -435,7 +435,7 @@ function doServe(sim, p, sw) {
   const ctx = {
     P: { x: b.pos.x, y: b.pos.y, z: b.pos.z }, team: p.team, shot: 'serve', serveType: type,
     boxSign: -worldSign(s, p), aim: sw.aim, tx: sw.tx, power: 0.5, dupr: p.dupr,
-    human: p.controller !== 'ai', stretch: 0.1, tq: 0.9, inSpeed: 0, moveSpeed: 0,
+    human: p.controller !== 'ai', form: formOf(s.config.seed, p.team), singles: s.config.mode === 'singles', stretch: 0.1, tq: 0.9, inSpeed: 0, moveSpeed: 0,
   };
   const plan = planShot(ctx, rnd(sim));
   const pos = { x: b.pos.x, y: b.pos.y, z: b.pos.z };

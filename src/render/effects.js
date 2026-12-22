@@ -22,6 +22,13 @@ function radialTexture(inner = 'rgba(255,255,255,1)', outer = 'rgba(255,255,255,
   g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
   return canvasTexture(c);
 }
+function rimTexture() {
+  const c = makeCanvas(64, 64), g = c.getContext('2d');
+  const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0.56, 'rgba(10,20,40,0)'); gr.addColorStop(0.66, 'rgba(10,20,40,0.55)'); gr.addColorStop(0.95, 'rgba(10,20,40,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+  return canvasTexture(c);
+}
 function ringTexture() {
   const c = makeCanvas(128, 128), g = c.getContext('2d');
   g.strokeStyle = '#fff'; g.lineWidth = 9; g.beginPath(); g.arc(64, 64, 52, 0, 7); g.stroke();
@@ -47,11 +54,15 @@ export function createEffects(scene, quality) {   // (quality is re-read by fx.s
   const fx = { root };
 
   // ---- ball
-  const ballMat = new THREE.MeshStandardMaterial({ map: ballTexture(), roughness: 0.45, emissive: '#6a7a10', emissiveIntensity: 0.45 });
+  // not tone mapped: the ball must keep its full optic yellow against the court, the lawn and the sky
+  const ballMat = new THREE.MeshStandardMaterial({ map: ballTexture(), roughness: 0.45, emissive: '#6a7a10', emissiveIntensity: 0.4, toneMapped: false, envMapIntensity: 0.3 });
   const ball = new THREE.Mesh(new THREE.SphereGeometry(BALL_R * BALL_VIS, 20, 14), ballMat);
   ball.castShadow = quality !== 'low'; root.add(ball);   // (low: the blob under the ball is enough, and the shadow pass is the priciest part)
   const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: radialTexture('rgba(255,255,170,0.9)'), transparent: true, opacity: 0.35, depthWrite: false, blending: THREE.AdditiveBlending }));
   glow.scale.setScalar(0.34); ball.add(glow);
+  // thin dark halo just outside the silhouette: separates the ball from bright lines, clouds and pale clothing
+  const rim = new THREE.Sprite(new THREE.SpriteMaterial({ map: rimTexture(), transparent: true, depthWrite: false, fog: false }));
+  rim.scale.setScalar(BALL_R * BALL_VIS * 3.2); rim.renderOrder = 2; ball.add(rim);
   const blob = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: radialTexture('rgba(0,0,0,0.75)'), transparent: true, depthWrite: false, opacity: 0.6 }));
   blob.rotation.x = -Math.PI / 2; blob.renderOrder = 1; root.add(blob);
 

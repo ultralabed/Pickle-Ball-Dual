@@ -7,7 +7,7 @@ export function level(dupr) {
   return Math.min(6, Math.max(3, Math.round(dupr)));
 }
 
-const AI_SPEED = { 3: 4.0, 4: 4.3, 5: 4.7, 6: 5.1 };
+const AI_SPEED = { 3: 4.2, 4: 4.45, 5: 4.75, 6: 4.9 };
 export const HUMAN_SPEED = 4.6;
 export function lerpLevel(table, dupr) {
   const d = clamp(dupr, 3, 6);

@@ -392,3 +392,60 @@ body.touch-ui .shot-toast { bottom: 82px; }
   body.touch-ui .hint { bottom: calc(max(env(safe-area-inset-bottom), 12px) + var(--d) / 2 + var(--R) + var(--s) / 2 + 12px); font-size: 13px; padding: 6px 14px; }
   body.touch-ui .shot-toast { bottom: calc(max(env(safe-area-inset-bottom), 12px) + var(--d) / 2 + var(--R) + var(--s) / 2 + 64px); }
 }
+
+/* ---- half levels: seven choices must stay readable (desktop: one row; phones: see the media queries below) */
+.seg.lvl .segbtn { min-width: 44px; padding-left: 9px; padding-right: 9px; }
+@media (max-width: 600px) { .seg.lvl { display: grid; grid-template-columns: repeat(4, 1fr); } }
+@media (max-height: 520px) and (min-width: 601px) { .form .row.lvlrow { grid-column: 1 / -1; } .seg.lvl .segbtn { min-width: 0; padding-left: 4px; padding-right: 4px; } }
+
+/* ---- AI style card (before each serve), right-hand side under the icon buttons */
+.style-card { position: absolute; right: max(14px, env(safe-area-inset-right)); top: calc(max(14px, env(safe-area-inset-top)) + 54px); display: grid; gap: 3px; max-width: 190px; padding: 7px 11px; border-radius: 13px;
+  background: rgba(10, 20, 36, .7); border: 1px solid var(--line); font-size: 13px; pointer-events: none; }
+.sc-row { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+.sc-row i { width: 5px; height: 14px; border-radius: 3px; flex: none; }
+.sc-name { color: var(--ink2); overflow: hidden; text-overflow: ellipsis; }
+.sc-row b { margin-left: auto; padding-left: 4px; font-weight: 800; }
+body.replay .hud .style-card { display: none; }
+@media (max-width: 600px) { .style-card { right: max(10px, env(safe-area-inset-right)); font-size: 11.5px; padding: 5px 8px; max-width: 154px; gap: 2px; } .sc-row { gap: 5px; } }
+@media (max-height: 520px) { .style-card { top: calc(max(8px, env(safe-area-inset-top)) + 54px); font-size: 12px; padding: 5px 9px; } }
+
+/* ---- shot feedback inside the shot toast */
+.shot-toast { max-width: min(440px, calc(100vw - 28px)); width: max-content; flex-wrap: wrap; justify-content: center; text-align: center; column-gap: 10px; }
+.shot-toast p { margin: 0; flex-basis: 100%; }
+.shot-toast .st-note { font-weight: 900; font-size: 16px; color: var(--lime); }
+.shot-toast .st-note.warn { color: #ffc59a; }
+.shot-toast .st-tip { font-size: 13px; line-height: 1.35; color: var(--ink2); max-width: 30em; }
+.shot-toast.noted { background: rgba(10, 20, 36, .84); }
+.shot-toast.noted.pop { animation: toastHold var(--toast-dur, 1.7s) ease-out both; }
+@keyframes toastHold { 0% { opacity: 0; transform: translate(-50%, 10px); } 8% { opacity: 1; transform: translate(-50%, 0); } 88% { opacity: 1; transform: translate(-50%, 0); } 100% { opacity: 0; transform: translate(-50%, -6px); } }
+@media (max-height: 520px) { .shot-toast.noted { max-width: 330px; padding: 3px 12px; } .shot-toast .st-note { font-size: 14px; } .shot-toast .st-tip { font-size: 12px; } }
+
+/* ---- post-match stats */
+.stgroup { margin: 8px 0 0 !important; text-align: center; font-size: 13px !important; }
+.strow .sa, .strow .sb { white-space: nowrap; }
+.strow.sm { padding: 3px 14px; } .strow.sm .sa, .strow.sm .sb { font-size: 15px; font-weight: 700; } .strow.sm .sl { font-size: 13px; }
+.strow.sm.total { background: rgba(255, 255, 255, .11); }
+.strow.one { grid-template-columns: 1fr auto; } .strow.one .sl { padding: 0; }
+.styles-intro { margin: 0 0 4px; font-size: 13px; color: var(--ink2); }
+.styledefs { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 0; font-size: 13px; }
+.styledefs dt { font-weight: 800; white-space: nowrap; } .styledefs dd { margin: 0; color: var(--ink2); line-height: 1.35; }
+/* very narrow phones (360 px): keep the scoreboard clear of the three icon buttons, give the final score room */
+@media (max-width: 380px) { .hud .scoreboard { min-width: 0; } .sb-row { font-size: 13px; gap: 5px; } .go-score { padding: 10px 8px; gap: 6px; } .gs-team { font-size: 12.5px; gap: 6px; } .gs-pts { font-size: 34px; gap: 8px; } }
+.stats .stcol { display: grid; gap: 4px; align-content: start; }
+.helpside { display: block; }
+/* wide screens: two stat columns and three help columns, so both panels fit 1280x720 without scrolling */
+@media (min-width: 1000px) and (min-height: 600px) {
+  .panel.go { width: min(940px, 100%); padding-top: 18px; padding-bottom: 18px; }
+  .panel.go .go-title { font-size: 34px; } .panel.go .go-head { margin-bottom: 4px; } .panel.go .go-score { margin: 8px 0 10px; padding: 8px 18px; } .panel.go .gs-pts { font-size: 40px; }
+  .panel.go .stats { grid-template-columns: 1fr 1fr; column-gap: 16px; align-items: start; }
+  .panel.go .strow { padding: 2px 14px; } .panel.go .strow .sa, .panel.go .strow .sb { font-size: 16px; }
+  .panel.go .strow.sm .sa, .panel.go .strow.sm .sb { font-size: 14px; }
+  .panel.go .stgroup { margin: 2px 0 0 !important; }
+  .panel.go .btn-row { margin-top: 10px; } .panel.go .btn { min-height: 46px; }
+  .panel.help { width: min(1200px, 100%); }
+  .panel.help .helpcols { grid-template-columns: 1.25fr 2fr; }
+  .panel.help .helpside { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
+  .panel.help .helpside h3:not(:first-child) { margin-top: 12px; }
+}
+/* phones: the coaching toast must not cover the court — keep the one-line verdict, drop the long explanation */
+@media (max-width: 520px) { .shot-toast.noted { padding: 4px 12px; } .shot-toast.noted b { font-size: 17px; } .shot-toast .st-note { font-size: 14px; } .shot-toast .st-tip { display: none; } }

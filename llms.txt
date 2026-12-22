@@ -1,6 +1,6 @@
 # Pickle Ball Dual
 
-> Pickle Ball Dual is a free 3D pickleball game that runs in a web browser on desktop (keyboard) and on phones and tablets (touch controls). You play singles or doubles against AI opponents at DUPR levels 3.0, 4.0, 5.0 and 6.0, with real pickleball rules. No install, no sign-up, no online multiplayer.
+> Pickle Ball Dual is a free 3D pickleball game that runs in a web browser on desktop (keyboard) and on phones and tablets (touch controls). You play singles or doubles against AI opponents at DUPR levels 3.0 to 6.0 in half steps, with real pickleball rules. No install, no sign-up, no online multiplayer.
 
 ## Key facts
 
@@ -19,7 +19,7 @@
 
 ## Guides (English)
 
-- [How to play](https://ultralabed.github.io/Pickle-Ball-Dual/how-to-play/): keyboard and touch controls, the six shots (drive, drop, dink, lob, smash, ATP), foot-ring timing colours, game modes, DUPR 3.0 to 6.0 AI levels
+- [How to play](https://ultralabed.github.io/Pickle-Ball-Dual/how-to-play/): keyboard and touch controls, the six shots (drive, drop, dink, lob, smash, ATP), foot-ring timing colours, game modes, DUPR 3.0 to 6.0 AI levels in half steps, AI play styles, shot tips, match stats
 - [Pickleball rules](https://ultralabed.github.io/Pickle-Ball-Dual/rules/): court size, serve, two-bounce rule, kitchen, faults, doubles 0-0-2 scoring, singles, rally scoring, and which rules the game simplifies
 - [FAQ](https://ultralabed.github.io/Pickle-Ball-Dual/faq/): 18 short answers (free to play, phone and tablet, Mac, two-bounce rule, 0-0-2, dink, ATP, DUPR, scoring)
 

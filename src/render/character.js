@@ -1,11 +1,16 @@
 // Procedural realistic pickleball athlete with a real joint hierarchy (same joint / IK interface as before).
-// Anatomy is built from tapered elliptical tubes (see body.js), merged per joint to keep draw calls low.
+// Anatomy is built from tapered elliptical tubes (see body.js). Body, head, face parts, hands, shoes and paddle are ONE rigidly
+// skinned mesh whose "bones" are the joint groups (plus the few face nodes that animate), so a character costs 2-3 draw calls
+// (+1-2 in the shadow pass) instead of ~50. What used to be separate materials is stored per vertex (see mergeRigid / rigMaterial).
 import * as THREE from 'three';
 import { C, NCH } from './pose.js';
 import { clamp, damp, canvasTexture, makeCanvas } from './util.js';
-import { tube, ring, merge, skullGeo, capGeo, planarUV, weldNormals as weldN, weaveTexture } from './body.js';
+import { tube, ring, mergeRigid, mirrorX, brimGeo, skullGeo, capGeo, planarUV, weldNormals as weldN, weaveTexture } from './body.js';
 
 const _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _q3 = new THREE.Quaternion(), _e = new THREE.Euler(), _d = new THREE.Vector3();
+
+const ARM_R = ['rShYaw', 'rShPitch', 'rShAbd', 'rElFlex', 'rElTwist', 'rWrX', 'rWrZ'];
+const ARM_L = ['lShYaw', 'lShPitch', 'lShAbd', 'lElFlex', 'lElTwist', 'lWrX', 'lWrZ'];
 
 // Adult proportions (metres, look.height scales the whole body: 1.0 = 1.78 m)
 export const L1 = 0.44, L2 = 0.43, ANK = 0.07, HIP_H = L1 + L2 + ANK;
@@ -43,6 +48,8 @@ function numberTexture(num, trim) {
   return canvasTexture(c);
 }
 function paddleTexture(c1, c2) {
+  const key = 'pad' + c1 + c2;
+  if (_texCache[key]) return _texCache[key];
   const c = makeCanvas(128, 160), g = c.getContext('2d');
   g.fillStyle = c1; g.fillRect(0, 0, 128, 160);
   g.fillStyle = c2;
@@ -50,10 +57,9 @@ function paddleTexture(c1, c2) {
   g.fillStyle = c1; g.beginPath(); g.arc(64, 62, 22, 0, Math.PI * 2); g.fill();
   g.fillStyle = 'rgba(255,255,255,0.35)';
   for (let i = 0; i < 3; i++) g.fillRect(0, 118 + i * 12, 128, 5);
-  return canvasTexture(c);
+  return (_texCache[key] = canvasTexture(c));
 }
-function buildPaddle(look) {
-  const g = new THREE.Group();
+function buildPaddle(put) {
   const W = 0.21, H = 0.27, R = 0.07, TH = 0.024;
   const sh = new THREE.Shape();
   const x0 = -W / 2, x1 = W / 2, y0 = -H, y1 = 0;
@@ -66,19 +72,18 @@ function buildPaddle(look) {
   geo.translate(0, 0, -TH / 2);
   const uv = geo.attributes.uv, pos = geo.attributes.position;
   for (let i = 0; i < uv.count; i++) uv.setXY(i, pos.getX(i) / W + 0.5, (pos.getY(i) + H) / H);
-  const faceMat = new THREE.MeshStandardMaterial({ map: paddleTexture(look.paddle, look.paddle2), roughness: 0.45, metalness: 0.05 });
-  const edgeMat = new THREE.MeshStandardMaterial({ color: '#202225', roughness: 0.6 });
-  const face = new THREE.Mesh(geo, [faceMat, edgeMat]);
-  face.castShadow = true;
-  face.position.y = -0.12;
-  g.add(face);
-  const handleMat = new THREE.MeshStandardMaterial({ color: '#2b2d31', roughness: 0.8 });
-  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.023, 0.15, 10), handleMat);
-  handle.position.y = -0.065; handle.castShadow = true;
-  g.add(handle);
-  return { group: g, mats: [faceMat, edgeMat, handleMat] };
+  // ExtrudeGeometry group 0 = the two faces, group 1 = the rim
+  for (const gr of geo.groups) {
+    const part = new THREE.BufferGeometry();
+    for (const name of ['position', 'normal', 'uv']) {
+      const a = geo.attributes[name];
+      part.setAttribute(name, new THREE.BufferAttribute(a.array.slice(gr.start * a.itemSize, (gr.start + gr.count) * a.itemSize), a.itemSize));
+    }
+    put('pad', gr.materialIndex === 0 ? 'padFace' : 'padEdge', part, { pos: [0, -0.12, 0] });
+  }
+  geo.dispose();
+  put('pad', 'handle', new THREE.CylinderGeometry(0.02, 0.023, 0.15, 10), { pos: [0, -0.065, 0] });
 }
-
 
 // ------------------------------------------------------------------ face sculpt + procedural textures
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
@@ -115,8 +120,8 @@ function sculptFn(look, lookIdx) {
     a += gau(ax, y, 0.0, 0.020, 0.0075, 0.012, 0.0030 * n);
     a += gau(ax, y, 0.0, 0.006, 0.0075, 0.010, 0.0066 * n);
     a += gau(ax, y, 0.0, -0.007, 0.0078, 0.009, 0.0108 * n);
-    a += gau(ax, y, 0.0, -0.0185, 0.0100, 0.0092, 0.0112 * n);
-    a += gau(ax, y, 0.0132 * n, -0.0225, 0.0066, 0.0072, 0.0066 * n);
+    a += gau(ax, y, 0.0, -0.0185, 0.0092, 0.0090, 0.0097 * n);
+    a += gau(ax, y, 0.0128 * n, -0.0225, 0.0064, 0.0070, 0.0060 * n);
     a += gau(ax, y, 0.0068, -0.0315, 0.0034, 0.0022, -0.0040);
     a += gau(ax, y, 0.0, -0.0375, 0.011, 0.005, -0.0028);                                    // subnasal shadow
     a += gau(ax, y, 0.0215, -0.0295, 0.007, 0.012, -0.0016);                                 // nasolabial crease
@@ -210,7 +215,7 @@ function lipGeo(probe, my, half, upper, X, bump, nx = 10, ny = 4) {
   g.computeVertexNormals();
   const N = g.attributes.normal, P = g.attributes.position; let d = 0; for (let i = 0; i < P.count; i++) d += N.getZ(i); if (d > 0) { const ix = g.index.array; for (let i = 0; i < ix.length; i += 3) { const t = ix[i + 1]; ix[i + 1] = ix[i + 2]; ix[i + 2] = t; } g.computeVertexNormals(); }
   g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(P.count * 2), 2));
-  g.userData.shared = true; return g;
+  return g;
 }
 function browGeo(probe, eyeX, browY, fem, strength) {
   const pos = [], idx = [], N = 10, cols = 3;
@@ -229,7 +234,61 @@ function browGeo(probe, eyeX, browY, fem, strength) {
   g.computeVertexNormals();
   const Nm = g.attributes.normal; let d = 0; for (let i = 0; i < Nm.count; i++) d += Nm.getZ(i); if (d > 0) { const ix = g.index.array; for (let i = 0; i < ix.length; i += 3) { const t = ix[i + 1]; ix[i + 1] = ix[i + 2]; ix[i + 2] = t; } g.computeVertexNormals(); }
   g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
-  g.userData.shared = true; return g;
+  return g;
+}
+
+// ------------------------------------------------------------------ one material for the whole rig
+/** Patch a Standard / Physical material so it reads roughness, metalness, bump, texture slot, skin and unlit flags per vertex. */
+function rigMaterial(m, tex) {
+  m.vertexColors = true;
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.tSkin = { value: tex.skin }; sh.uniforms.tHair = { value: tex.hair }; sh.uniforms.tPad = { value: tex.pad }; sh.uniforms.tIris = { value: tex.iris };
+    const vary = 'varying vec4 vPbr; varying vec3 vMisc; varying vec2 vAUv;';
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', `#include <common>\nattribute vec4 aPbr; attribute vec3 aMisc; ${vary}`)
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvPbr = aPbr; vMisc = aMisc; vAUv = uv;')
+      // every vertex has exactly one bone: skip the other three matrix fetches
+      .replace('#include <skinbase_vertex>', 'mat4 boneMatX = getBoneMatrix( skinIndex.x ); mat4 boneMatY = mat4( 0.0 ), boneMatZ = mat4( 0.0 ), boneMatW = mat4( 0.0 );');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>\n${vary} uniform sampler2D tSkin, tHair, tPad, tIris;`)
+      .replace('#include <bumpmap_pars_fragment>', THREE.ShaderChunk.bumpmap_pars_fragment.replaceAll('bumpScale *', 'bumpScale * vPbr.z *'))
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        vec2 aDx = dFdx( vAUv ), aDy = dFdy( vAUv );
+        if ( vMisc.x > 0.5 ) {
+          if ( vMisc.x < 1.5 ) diffuseColor.rgb *= textureGrad( tSkin, vAUv, aDx, aDy ).rgb;
+          else if ( vMisc.x < 2.5 ) diffuseColor.rgb *= textureGrad( tHair, vAUv, aDx, aDy ).rgb;
+          else if ( vMisc.x < 3.5 ) diffuseColor.rgb *= textureGrad( tPad, vAUv, aDx, aDy ).rgb;
+          else diffuseColor.rgb *= textureGrad( tIris, vAUv, aDx, aDy ).rgb;
+        }`)
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vPbr.x;')
+      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vPbr.y;')
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        totalEmissiveRadiance = totalEmissiveRadiance * vMisc.y + diffuseColor.rgb * vMisc.z;
+        diffuseColor.rgb *= 1.0 - vMisc.z;`);
+  };
+  m.customProgramCacheKey = () => 'rig';
+  return m;
+}
+const IRIS = ['#5a3c24', '#3a2616', '#4f7f96', '#4a3220'];
+
+/** What used to be one material each. `skinned` marks skin (emissive warmth; its own physical material at high quality). */
+function styles(look, qn) {
+  const sk = new THREE.Color(look.skin), hairC = new THREE.Color(look.hair);
+  const st = (color, r, o = {}) => ({ color: new THREE.Color(color), r, ...o });
+  const skin = st(sk, qn === 'high' ? 0.46 : 0.5, { skin: 1 });
+  const cloth = (c, r = 0.82) => st(c, r, { bump: 1 });
+  return {
+    skin, skinH: { ...skin, tex: 1 }, lid: { ...skin, tex: 1 },
+    shirt: cloth(look.shirt, 0.8), trim: cloth(look.trim, 0.8), shorts: cloth(look.shorts, 0.85), sock: cloth('#f6f6f6', 0.95),
+    shoe: st(look.shoe, 0.55), sole: st(new THREE.Color(look.shoe).lerp(new THREE.Color('#ffffff'), 0.75).getStyle(), 0.75),
+    laces: st('#ffffff', 0.6), logo: st(look.trim, 0.7),
+    hair: st(hairC, 0.58, qn !== 'low' ? { tex: 2 } : {}), lens: st('#14161b', 0.12, { m: 0.4 }),
+    lip: st(sk.clone().lerp(new THREE.Color(sk.getHSL({}).l > 0.5 ? '#c0505a' : '#7a2e30'), 0.5).getStyle(), 0.4),
+    white: st('#ece6df', 0.28), iris: st('#ffffff', 0.22, { tex: 4 }), dark: st('#0b0a0a', 0.25), lash: st('#1a1210', 0.8),
+    catch: st('#ffffff', 1, { unlit: 1 }), mouthIn: st('#2a0d0f', 0.7),
+    brow: st(hairC.clone().lerp(new THREE.Color('#2a1a10'), hairC.getHSL({}).l > 0.4 ? 0.62 : 0.25).getStyle(), 0.85),
+    padFace: st('#ffffff', 0.45, { m: 0.05, tex: 3 }), padEdge: st('#202225', 0.6), handle: st('#2b2d31', 0.8),
+  };
 }
 
 // ------------------------------------------------------------------ static body recipe (cached per look + quality)
@@ -308,12 +367,10 @@ function buildRecipe(look, lookIdx, qn) {
   const F = { eyeX: fem ? 0.0305 : 0.0315, eyeY: 0.0105, browY: 0.0345, mouthY: -0.0565 };
   F.eyeZ = faceZ(F.eyeX, F.eyeY); F.browZ = faceZ(F.eyeX, F.browY); F.mouthZ = faceZ(0, F.mouthY);
   const fc = FACES[lookIdx % FACES.length];
-  F.browGeo = browGeo(faceZ, F.eyeX, F.browY, fem, Math.max(0.95, fc.brow + 0.35));
+  const brow = browGeo(faceZ, F.eyeX, F.browY, fem, Math.max(0.95, fc.brow + 0.35));
   const lipX = fem ? 0.0235 : 0.0255;
-  F.lipUp = lipGeo(faceZ, F.mouthY, true, true, lipX, 0.0027 * fc.lip);
-  F.lipLo = lipGeo(faceZ, F.mouthY, false, false, lipX * 0.92, 0.0033 * fc.lip);
-  F.mouthZ = faceZ(0, F.mouthY);
-  F.catch = faceZ(F.eyeX, F.eyeY);
+  const lipUp = lipGeo(faceZ, F.mouthY, true, true, lipX, 0.0027 * fc.lip);
+  const lipLo = lipGeo(faceZ, F.mouthY, false, false, lipX * 0.92, 0.0033 * fc.lip);
   // ears: flat shell tucked against the head, flared slightly at the top
   for (const s of [-1, 1]) {
     const ey = -0.012, ez = 0.017, ex = s * (sideX(ey, ez) - 0.004);
@@ -354,13 +411,13 @@ function buildRecipe(look, lookIdx, qn) {
   // headwear
   if (look.head === 'visor') {
     put('head', 'trim', tube([[0.058, 0.0835, 0.1035], [0.092, 0.0795, 0.0985]], Q.seg + 6, 0, { cap0: false, cap1: false }), { rot: [-0.1, 0, 0] });
-    brim(put, 'shirt', 0.066, 0.12, 1.8, 0.3, 0.022, -0.009, -0.09);
+    put('head', 'shirt', brimGeo({ r0: 0.066, r1: 0.122, arc: 1.85, droop: 0.3, side: 0.022 }), { pos: [0, 0.064, 0] });
   } else if (look.head === 'band') {
     put('head', 'trim', tube([[0.056, 0.0835, 0.1035], [0.088, 0.079, 0.099]], Q.seg + 6, 0, { cap0: false, cap1: false }), { rot: [-0.12, 0, 0] });
   } else if (look.head === 'cap') {
     put('head', 'trim', capGeo(HP, { tau: 0.2, len: 1.5, grow: 1.075, edge: 1, w: Q.hair[0], h: Q.hair[1] }), { pos: [0, 0.004, 0.0] });
     put('head', 'shirt', ball(0.009, 6, 4), { pos: [0, 0.136, 0.022] });
-    brim(put, 'shirt', 0.09, 0.15, 1.8, 0.35, 0.05, 0.01, -0.09);
+    put('head', 'shirt', brimGeo({ r0: 0.09, r1: 0.152, arc: 1.85, droop: 0.35, side: 0.03 }), { pos: [0, 0.083, 0] });
   }
   if (look.glasses) {
     const gz = F.eyeZ - 0.0155;
@@ -385,7 +442,6 @@ function buildRecipe(look, lookIdx, qn) {
       put('sh' + nm, 'trim', tube([[-0.125, 0.0565 * Math.sqrt(b), 0.0585 * Math.sqrt(b)], [-0.152, 0.0575 * Math.sqrt(b), 0.0595 * Math.sqrt(b)]], Q.seg, 0, { cap0: false, cap1: false }));
     } else {
       put('sh' + nm, 'skin', ball(0.058 * Math.sqrt(b), 10, 8), { pos: [0, 0.0, 0] });
-      put('sh' + nm, 'shirt', ball(0.0, 3, 2));    // placeholder keeps part list uniform
     }
     // wrist band
     put('el' + nm, 'trim', T([[-0.19, 0.0325, 0.0325], [-0.2, 0.036, 0.036], [-0.245, 0.0355, 0.0355], [-0.256, 0.0335, 0.0335]], Q.seg, 0, { cap0: false, cap1: false }));
@@ -415,42 +471,77 @@ function buildRecipe(look, lookIdx, qn) {
     buildShoe(put, 'an' + nm, Q, look.trim);
   }
 
-  // merge by (bone, mat)
-  const groups = new Map();
+  // ---- chest logo (bent onto the torso surface; faces -z)
+  const logo = bentPatch(look, 0.045, 0.045, 0.37, -1, true);
+  { const ix = logo.index.array; for (let i = 0; i < ix.length; i += 3) { const t = ix[i + 1]; ix[i + 1] = ix[i + 2]; ix[i + 2] = t; }
+    const n = logo.attributes.normal; for (let i = 0; i < n.count; i++) n.setXYZ(i, 0, 0, -1); }
+  put('spine', 'logo', logo, { pos: [0.07 * b, 0, 0] });
+
+  // ---- face (dynamic parts): eyes in the sculpted sockets, lids, brows and lips that hug the face.
+  // Each moving piece hangs on its own node ("bone"), everything else is baked into the node it follows.
+  const ER = 0.0118, ezc = F.eyeZ + 0.0078;
+  F.eyePosZ = Q.detail ? ezc : F.eyeZ + 0.0012;
+  for (const [N, sx] of [['L', -1], ['R', 1]]) {
+    const ex = sx * F.eyeX, at = [ex, F.eyeY, ezc];
+    if (Q.detail) {
+      put('eye' + N, 'white', new THREE.SphereGeometry(ER, 10, 7, Math.PI, Math.PI));
+      put('eye' + N, 'iris', new THREE.SphereGeometry(ER * 1.003, 12, 3, 0, Math.PI * 2, 0, 0.5), { rot: [-Math.PI / 2, 0, 0] });
+      const half = (th0, th1) => planarUV(new THREE.SphereGeometry(ER * 1.15, 10, 3, Math.PI, Math.PI, th0, th1), ex, F.eyeY);
+      put('lid' + N, 'lid', half(0, Math.PI / 2));
+      put('lid' + N, 'lash', new THREE.TorusGeometry(ER * 1.15, 0.0008, 3, 14, Math.PI).rotateX(-Math.PI / 2));
+      put('head', 'lid', half(Math.PI / 2, Math.PI / 2), { pos: at, rot: [-0.3, 0, 0] });
+      // fixed catch-light (does not follow the gaze, like a real reflection)
+      const d2 = ER * ER - 0.0032 * 0.0032 - 0.0042 * 0.0042;
+      put('head', 'catch', new THREE.CircleGeometry(0.0011, 6), { pos: [ex + 0.0032, F.eyeY + 0.0042, ezc - Math.sqrt(Math.max(0, d2)) - 0.0004], rot: [0, Math.PI, 0] });
+    } else {
+      put('eye' + N, 'white', new THREE.SphereGeometry(0.0105, 7, 5), { scale: [1.05, 0.55, 0.45] });
+      put('eye' + N, 'dark', new THREE.SphereGeometry(0.0055, 6, 4), { pos: [0, 0, -0.0032], scale: [1, 1, 0.6] });
+    }
+    put('brow' + N, 'brow', sx < 0 ? mirrorX(brow) : brow.clone());
+    put('lip' + N, 'lip', sx < 0 ? mirrorX(lipUp) : lipUp.clone());
+  }
+  put('lower', 'lip', lipLo);
+  put('mouthIn', 'mouthIn', new THREE.SphereGeometry(0.018, 10, 6));
+  buildPaddle(put);
+  brow.dispose(); lipUp.dispose();
+
+  // merge everything: one geometry (at high quality the skin is a second one, it has its own physical material)
+  const ST = styles(look, qn);
+  const bones = [], boneIdx = new Map(), buckets = { body: [], skin: [] };
   for (const p of parts) {
     if (p.geo.attributes.position.count < 4) continue;
     if (p.mat === 'skinH') planarUV(p.geo);
-    const key = p.bone + '|' + p.mat;
-    if (!groups.has(key)) groups.set(key, { bone: p.bone, mat: p.mat, list: [] });
-    groups.get(key).list.push(p.geo);
+    let bi = boneIdx.get(p.bone);
+    if (bi === undefined) { bi = bones.length; bones.push(p.bone); boneIdx.set(p.bone, bi); }
+    const st = ST[p.mat];
+    buckets[qn === 'high' && st.skin ? 'skin' : 'body'].push({ geo: p.geo, bone: bi, st });
   }
   const merged = [];
   let tris = 0;
-  for (const g of groups.values()) {
-    const geo = merge(g.list);
+  for (const name of ['body', 'skin']) {
+    if (!buckets[name].length) continue;
+    const geo = mergeRigid(buckets[name]);
     geo.userData.shared = true;
-    tris += geo.attributes.position.count / 3;
-    merged.push({ bone: g.bone, mat: g.mat, geo });
-    for (const x of g.list) x.dispose();
+    tris += geo.index.count / 3;
+    merged.push({ name, geo });
+    for (const x of buckets[name]) x.geo.dispose();
   }
   raw.dispose(); probe.material.dispose();
-  return { merged, F, tris };
+  return { merged, bones, F, tris };
 }
 
-function brim(put, mat, r0, r1, arc, droop, z0, y0, zc) {
-  const sh = new THREE.RingGeometry(r0, r1, 20, 1, Math.PI / 2 - arc / 2, arc);
-  sh.rotateX(-Math.PI / 2);
-  // flatten to a curved peak: raise sides, droop the front
-  const p = sh.attributes.position;
-  for (let i = 0; i < p.count; i++) { const z = p.getZ(i); p.setY(i, p.getY(i) + (-z) * -droop * 0.35 - Math.abs(p.getX(i)) * 0.15); }
-  sh.computeVertexNormals();
-  const dbl = new THREE.BufferGeometry();
-  // make double sided by duplicating with flipped winding
-  const flip = sh.clone(); const ix = flip.index.array; for (let i = 0; i < ix.length; i += 3) { const t = ix[i + 1]; ix[i + 1] = ix[i + 2]; ix[i + 2] = t; }
-  flip.computeVertexNormals();
-  void dbl;
-  put('head', mat, sh, { pos: [0, y0 + 0.07 + z0 * 0, zc * 0 + 0.0] });
-  put('head', mat, flip, { pos: [0, y0 + 0.07 + z0 * 0 - 0.0005, 0.0] });
+/** Flat patch (number / logo) bent onto the torso surface; sgn = +1 back, -1 chest. */
+function bentPatch(look, w, h, y, sgn, circ) {
+  const fem = look.sex === 'f', b = look.build;
+  const g = circ ? new THREE.CircleGeometry(w / 2, 14) : new THREE.PlaneGeometry(w, h, 6, 1);
+  const p = g.attributes.position;
+  const rx = 0.18 * b, rz = (0.114 + (fem ? 0.012 : 0.002)) * b;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), yy = p.getY(i) + y;
+    p.setZ(i, sgn * (rz * Math.sqrt(Math.max(0.0, 1 - (x / rx) * (x / rx))) + 0.004 - (fem && sgn < 0 ? 0.012 : 0)));
+    p.setY(i, yy);
+  }
+  return g;
 }
 
 // Right hand gripping the paddle handle (axis = -y through the origin = wrist). Roll about this axis is free.
@@ -532,44 +623,31 @@ export function createCharacter(def) {
   const look = LOOKS[lookIdx];
   const qn = def.quality || QUALITY || defaultQuality();
   const Q = Qs[qn];
-  const mats = [];
-  const M = (color, o = {}, physical = false) => {
-    const m = physical ? new THREE.MeshPhysicalMaterial({ color, roughness: 0.65, ...o }) : new THREE.MeshStandardMaterial({ color, roughness: 0.65, ...o });
-    mats.push(m); return m;
-  };
-  const weave = qn === 'low' ? null : weaveTexture();
-  const cloth = (c, r = 0.82) => M(c, { roughness: r, ...(weave ? { bumpMap: weave, bumpScale: 0.35 } : {}) });
-  const sk = new THREE.Color(look.skin);
-  const skinOpts = qn === 'high'
-    ? { roughness: 0.46, sheen: 0.7, sheenRoughness: 0.45, sheenColor: sk.clone().lerp(new THREE.Color('#ff7a60'), 0.5), clearcoat: 0.05, clearcoatRoughness: 0.55, emissive: sk.clone().lerp(new THREE.Color('#ff3a1a'), 0.5), emissiveIntensity: 0.06 }
-    : { roughness: 0.5, emissive: sk.clone().lerp(new THREE.Color('#ff3a1a'), 0.5), emissiveIntensity: 0.07 };
-  const skin = M(look.skin, skinOpts, qn === 'high');
-  const skinMap = skinTexture(look.sex === 'f', qn !== 'low');
-  const skinH = M(look.skin, { ...skinOpts, map: skinMap }, qn === 'high');
-  const hairMat = M(look.hair, { roughness: 0.58, ...(qn !== 'low' ? { map: hairTexture() } : {}) });
-  const matSet = {
-    skin, skinH,
-    shirt: cloth(look.shirt, 0.8), trim: cloth(look.trim, 0.8), shorts: cloth(look.shorts, 0.85),
-    shoe: M(look.shoe, { roughness: 0.55 }), sole: M(new THREE.Color(look.shoe).lerp(new THREE.Color('#ffffff'), 0.75).getStyle(), { roughness: 0.75 }),
-    sock: cloth('#f6f6f6', 0.95), laces: M('#ffffff', { roughness: 0.6 }),
-    hair: hairMat, lens: M('#14161b', { roughness: 0.12, metalness: 0.4 }),
-  };
-  const lipC = sk.clone().lerp(new THREE.Color(sk.getHSL({}).l > 0.5 ? '#c0505a' : '#7a2e30'), 0.5);
-  const lipMat = M(lipC.getStyle(), { roughness: 0.4 });
-  const white = M('#ece6df', { roughness: 0.28 });
-  const irisCol = ['#5a3c24', '#3a2616', '#4f7f96', '#4a3220'][lookIdx % 4];
-  const iris = M('#ffffff', { roughness: 0.22, map: irisTexture(irisCol) });
-  const dark = M('#0b0a0a', { roughness: 0.25 });
-  const lashMat = M('#1a1210', { roughness: 0.8 });
-  const catchMat = new THREE.MeshBasicMaterial({ color: '#ffffff' }); mats.push(catchMat);
-  const mouthIn = M('#2a0d0f', { roughness: 0.7 });
-  const lidMat = skinH;
-  const browMat = M(new THREE.Color(look.hair).lerp(new THREE.Color('#2a1a10'), new THREE.Color(look.hair).getHSL({}).l > 0.4 ? 0.62 : 0.25).getStyle(), { roughness: 0.85 });
-
   const key = lookIdx + qn;
   let recipe = RECIPES.get(key);
   if (!recipe) { recipe = buildRecipe(look, lookIdx, qn); RECIPES.set(key, recipe); }
   const F = recipe.F;
+
+  const sk = new THREE.Color(look.skin);
+  const emissive = sk.clone().lerp(new THREE.Color('#ff3a1a'), 0.5);
+  const tex = {
+    skin: skinTexture(look.sex === 'f', qn !== 'low'), hair: qn !== 'low' ? hairTexture() : null,
+    pad: paddleTexture(look.paddle, look.paddle2), iris: Q.detail ? irisTexture(IRIS[lookIdx % 4]) : null,
+  };
+  const mats = [];
+  const weave = qn === 'low' ? null : weaveTexture();
+  const rigMats = {
+    body: rigMaterial(new THREE.MeshStandardMaterial({
+      ...(weave ? { bumpMap: weave, bumpScale: 0.35 } : {}), ...(qn !== 'high' ? { emissive, emissiveIntensity: 0.07 } : {}),
+    }), tex),
+  };
+  if (qn === 'high') {
+    rigMats.skin = rigMaterial(new THREE.MeshPhysicalMaterial({
+      sheen: 0.7, sheenRoughness: 0.45, sheenColor: sk.clone().lerp(new THREE.Color('#ff7a60'), 0.5), clearcoat: 0.05, clearcoatRoughness: 0.55,
+      emissive, emissiveIntensity: 0.06,
+    }), tex);
+  }
+  for (const m in rigMats) mats.push(rigMats[m]);
 
   const root = new THREE.Group();
   const body = new THREE.Group();
@@ -595,10 +673,10 @@ export function createCharacter(def) {
     bones['sh' + N] = sh; bones['el' + N] = el;
   }
   bones.wrL = arms.l.wr;
-  const pad = buildPaddle(look);
-  pad.group.position.y = -0.04; arms.r.wr.add(pad.group);
-  const fist = new THREE.Group(); fist.position.y = 0.04; pad.group.add(fist); bones.fist = fist;
-  const paddleFace = new THREE.Object3D(); paddleFace.position.y = -0.255; pad.group.add(paddleFace);   // sweet spot (contact point)
+  const pad = bones.pad = new THREE.Group();
+  pad.position.y = -0.04; arms.r.wr.add(pad);
+  const fist = new THREE.Group(); fist.position.y = 0.04; pad.add(fist); bones.fist = fist;
+  const paddleFace = new THREE.Object3D(); paddleFace.position.y = -0.255; pad.add(paddleFace);   // sweet spot (contact point)
   const holdMat = new THREE.MeshStandardMaterial({ color: '#d7e83a', roughness: 0.5 }); mats.push(holdMat);
   const holdBall = new THREE.Mesh(new THREE.SphereGeometry(0.037, 12, 8), holdMat);
   holdBall.visible = false; holdBall.position.set(0.02, -0.1, -0.01); arms.l.wr.add(holdBall);
@@ -611,78 +689,38 @@ export function createCharacter(def) {
     legs[name] = { th, kn, an, sx };
     bones['th' + N] = th; bones['kn' + N] = kn; bones['an' + N] = an;
   }
-  const skinOnly = (o) => { void o; };
-  void skinOnly;
   for (const k in bones) bones[k].name = k;
-  for (const p of recipe.merged) {
-    const mesh = new THREE.Mesh(p.geo, matSet[p.mat]);
-    mesh.castShadow = !(p.bone === 'head' && p.mat === 'lens');
-    (bones[p.bone] || hips).add(mesh);
-  }
-  // left-hand sleeves/arms use the same recipe; nothing else to place
 
-  // ---- number on the back + chest logo (bent onto the torso surface)
-  const rzAt = (y) => 0.108 + (y - 0.13) * 0.04;
+  // ---- face nodes that animate (their geometry is part of the skinned mesh)
+  const node = (name, parent) => { const o = bones[name] = new THREE.Object3D(); o.name = name; parent.add(o); return o; };
+  const eyes = [], lids = [], brows = [], upper = [];
+  const mouthG = new THREE.Group(); mouthG.position.set(0, F.mouthY, 0); head.add(mouthG);
+  for (const [N, sx] of [['L', -1], ['R', 1]]) {
+    const eg = node('eye' + N, head); eg.position.set(sx * F.eyeX, F.eyeY, F.eyePosZ); eg.rotation.order = 'YXZ'; eyes.push(eg);
+    if (Q.detail) { const lid = node('lid' + N, head); lid.position.copy(eg.position); lids.push(lid); }
+    const bg = node('brow' + N, head); bg.position.set(sx * F.eyeX, F.browY, 0); bg.userData.sx = sx; brows.push(bg);
+    const lip = node('lip' + N, mouthG); lip.userData.s = sx; upper.push(lip);
+  }
+  const mIn = node('mouthIn', mouthG); mIn.scale.set(1, 0.5, 0.3); mIn.position.z = F.mouthZ + 0.0035;
+  const lower = node('lower', mouthG);
+
+  // ---- the skinned mesh(es): vertices are in joint space, so bind matrix and bone inverses are identity
+  const skeleton = new THREE.Skeleton(recipe.bones.map((n) => bones[n]), recipe.bones.map(() => new THREE.Matrix4()));
+  const bounds = new THREE.Sphere(new THREE.Vector3(0, 1.1, 0), 2.2);   // fixed, generous (covers every pose): no per-frame recompute
+  for (const part of recipe.merged) {
+    const mesh = new THREE.SkinnedMesh(part.geo, rigMats[part.name]);
+    mesh.bind(skeleton, new THREE.Matrix4());
+    mesh.boundingSphere = bounds;
+    mesh.castShadow = true;
+    body.add(mesh);
+  }
+
+  // ---- number on the back (bent onto the torso surface)
   const numTex = numberTexture(String(def.id + 1), look.trim);
   const numMat = new THREE.MeshBasicMaterial({ map: numTex, transparent: true, depthWrite: false });
   mats.push(numMat);
-  const bent = (w, h, y, sgn, circ) => {
-    const g = circ ? new THREE.CircleGeometry(w / 2, 14) : new THREE.PlaneGeometry(w, h, 6, 1);
-    const p = g.attributes.position;
-    const rx = 0.18 * b, rz = (0.114 + (fem ? 0.012 : 0.002)) * b;
-    for (let i = 0; i < p.count; i++) {
-      const x = p.getX(i), yy = p.getY(i) + y;
-      p.setZ(i, sgn * (rz * Math.sqrt(Math.max(0.0, 1 - (x / rx) * (x / rx))) + 0.004 - (fem && sgn < 0 ? 0.012 : 0)));
-      p.setY(i, yy);
-    }
-    return g;
-  };
-  void rzAt;
-  const back = new THREE.Mesh(bent(0.17, 0.17, 0.3, 1), numMat);
-  back.scale.x = def.handed === 'L' ? -1 : 1; spine.add(back);
-  const logoMat = new THREE.MeshStandardMaterial({ color: look.trim, roughness: 0.7, side: THREE.DoubleSide }); mats.push(logoMat);
-  const logo = new THREE.Mesh(bent(0.045, 0.045, 0.37, -1, true), logoMat);
-  logo.position.x = 0.07 * b; spine.add(logo);
-
-  // ---- face (dynamic parts): eyes in the sculpted sockets, lids, brows and lips that hug the face
-  const eyes = [], lids = [], brows = [];
-  const ER = 0.0118, ezc = F.eyeZ + 0.0078;
-  for (const sx of [-1, 1]) {
-    const eg = new THREE.Group(); eg.position.set(sx * F.eyeX, F.eyeY, ezc); eg.rotation.order = 'YXZ'; head.add(eg);
-    if (Q.detail) {
-      eg.add(new THREE.Mesh(new THREE.SphereGeometry(ER, 10, 7, Math.PI, Math.PI), white));
-      const ir = new THREE.Mesh(new THREE.SphereGeometry(ER * 1.003, 12, 3, 0, Math.PI * 2, 0, 0.5), iris); ir.rotation.x = -Math.PI / 2; eg.add(ir);
-      const half = (th0, th1) => new THREE.SphereGeometry(ER * 1.15, 10, 3, Math.PI, Math.PI, th0, th1);
-      const lid = new THREE.Mesh(half(0, Math.PI / 2), lidMat);
-      lid.position.copy(eg.position); head.add(lid); lids.push(lid);
-      planarUV(lid.geometry, eg.position.x, eg.position.y);
-      const lash = new THREE.Mesh(new THREE.TorusGeometry(ER * 1.15, 0.0008, 3, 14, Math.PI).rotateX(-Math.PI / 2), lashMat); lid.add(lash);
-      const low = new THREE.Mesh(half(Math.PI / 2, Math.PI / 2), lidMat);
-      low.position.copy(eg.position); low.rotation.x = -0.3; head.add(low);
-      planarUV(low.geometry, eg.position.x, eg.position.y);
-      // fixed catch-light (does not follow the gaze, like a real reflection)
-      const cl = new THREE.Mesh(new THREE.CircleGeometry(0.0011, 6), catchMat);
-      const cx = sx * F.eyeX + 0.0032, cy = F.eyeY + 0.0042, d2 = ER * ER - 0.0032 * 0.0032 - 0.0042 * 0.0042;
-      cl.position.set(cx, cy, ezc - Math.sqrt(Math.max(0, d2)) - 0.0004); cl.rotation.y = Math.PI; head.add(cl);
-    } else {
-      eg.position.z = F.eyeZ + 0.0012;
-      const e = new THREE.Mesh(new THREE.SphereGeometry(0.0105, 7, 5), white); e.scale.set(1.05, 0.55, 0.45); eg.add(e);
-      const e2 = new THREE.Mesh(new THREE.SphereGeometry(0.0055, 6, 4), dark); e2.scale.set(1, 1, 0.6); e2.position.z = -0.0032; eg.add(e2);
-    }
-    eyes.push(eg);
-    const bg = new THREE.Group(); bg.position.set(sx * F.eyeX, F.browY, 0); bg.scale.x = sx; head.add(bg);
-    bg.add(new THREE.Mesh(F.browGeo, browMat));
-    bg.userData.sx = sx; brows.push(bg);
-  }
-  const mouthG = new THREE.Group(); mouthG.position.set(0, F.mouthY, 0); head.add(mouthG);
-  const mIn = new THREE.Mesh(new THREE.SphereGeometry(0.018, 10, 6), mouthIn); mIn.scale.set(1, 0.5, 0.3); mIn.position.z = F.mouthZ + 0.0035; mouthG.add(mIn);
-  const lower = new THREE.Mesh(F.lipLo, lipMat); mouthG.add(lower);
-  const upper = [];
-  for (const s of [-1, 1]) {
-    const g = new THREE.Group(); g.userData.s = s; g.scale.x = s; mouthG.add(g);
-    g.add(new THREE.Mesh(F.lipUp, lipMat)); upper.push(g);
-  }
-  head.traverse((o) => { if (o.isMesh && !o.geometry.userData.shared) o.castShadow = false; });
+  const back = new THREE.Mesh(bentPatch(look, 0.17, 0.17, 0.3, 1), numMat);
+  back.scale.x = def.handed === 'L' ? -1 : 1; back.renderOrder = 1; spine.add(back);
 
   // ---- ring / blob shadow
   let ring = null;
@@ -696,8 +734,7 @@ export function createCharacter(def) {
   const blob = new THREE.Mesh(new THREE.CircleGeometry(0.5, 20), new THREE.MeshBasicMaterial({ color: '#000', transparent: true, opacity: 0.18, depthWrite: false }));
   blob.rotation.x = -Math.PI / 2; blob.position.y = 0.012; blob.scale.set(1, 0.8, 1); root.add(blob);
 
-  const allMats = [...mats, ...pad.mats];
-  const uniqMats = [...new Set(allMats)];
+  const uniqMats = mats;
 
   const face = { browH: 0, browT: 0, curve: 0.3, open: 0, squint: 0, blink: 0, gyaw: 0, gpitch: 0, hyaw: 0, hpitch: 0 };
   const _v = new THREE.Vector3();
@@ -719,7 +756,7 @@ export function createCharacter(def) {
   }
 
   function setArm(A, side, P, sg) {
-    const p = side === 'r' ? ['rShYaw', 'rShPitch', 'rShAbd', 'rElFlex', 'rElTwist', 'rWrX', 'rWrZ'] : ['lShYaw', 'lShPitch', 'lShAbd', 'lElFlex', 'lElTwist', 'lWrX', 'lWrZ'];
+    const p = side === 'r' ? ARM_R : ARM_L;
     A.sh.rotation.set(P[C[p[1]]], sg * P[C[p[0]]], sg * P[C[p[2]]]);
     A.el.rotation.set(P[C[p[3]]], sg * P[C[p[4]]], 0);
     A.wr.rotation.set(P[C[p[5]]], 0, sg * P[C[p[6]]]);
@@ -738,7 +775,7 @@ export function createCharacter(def) {
     let dd = phi - rollPrev;
     dd = ((dd + Math.PI / 2) % Math.PI + Math.PI) % Math.PI - Math.PI / 2;
     rollPrev += dd;
-    pad.group.rotation.y = rollPrev;
+    pad.rotation.y = rollPrev;
   }
 
   function apply(P, env) {
@@ -790,17 +827,19 @@ export function createCharacter(def) {
     const per = 3.1 + (def.id % 4) * 0.55, ph = ((env.time + def.id * 1.37) % per);
     const bl = ph < 0.13 ? Math.sin((ph / 0.13) * Math.PI) : 0;
     face.blink = bl;
-    eyes.forEach((eg, i) => {
+    for (let i = 0; i < eyes.length; i++) {
+      const eg = eyes[i];
       eg.rotation.set(face.gpitch, face.gyaw, 0);
       if (lids.length) lids[i].rotation.x = (0.27 - face.squint * 0.2) * (1 - bl) + (-0.5) * bl;
       else eg.scale.set(1, Math.max(0.07, (1 - face.squint * 0.45) * (1 - bl * 0.93)), 1);
-    });
-    for (const bg of brows) {
+    }
+    for (let i = 0; i < brows.length; i++) {
+      const bg = brows[i];
       bg.position.y = F.browY + face.browH * 0.007 - face.squint * 0.004;
       bg.rotation.z = -bg.userData.sx * face.browT * 0.32 + bg.userData.sx * 0.06;
     }
     const cv = face.curve;
-    for (const g of upper) { g.rotation.z = g.userData.s * cv * 0.32; g.position.y = cv * 0.0022 + face.open * 0.001; }
+    for (let i = 0; i < upper.length; i++) { const g = upper[i]; g.rotation.z = g.userData.s * cv * 0.32; g.position.y = cv * 0.0022 + face.open * 0.001; }
     lower.position.y = -face.open * 0.0115;
     mIn.scale.set(0.8 + 0.3 * face.open, 0.07 + 0.9 * face.open, 0.3);
     mIn.position.y = -face.open * 0.005 - 0.0004;
@@ -822,11 +861,11 @@ export function createCharacter(def) {
 
   function dispose() {
     root.traverse((o) => { if (o.geometry && !o.geometry.userData.shared) o.geometry.dispose(); });
-    const sharedTex = new Set(Object.values(_texCache));   // cached skin / hair / iris textures are reused by the next build
-    for (const m of uniqMats) { if (m.map && !sharedTex.has(m.map)) m.map.dispose(); m.dispose(); }
+    skeleton.dispose();   // bone texture
+    numTex.dispose();     // the other textures are cached and reused by the next build
+    for (const m of uniqMats) m.dispose();
     for (const o of [ring, ring && ring.userData.fill, blob]) if (o && o.material) o.material.dispose();   // not ghosted, so not in uniqMats
   }
 
-  root.traverse((o) => { if (o.isMesh) o.frustumCulled = true; });
-  return { root, body, J, arms, legs, apply, setGhost, dispose, ring, look, headObj: head, paddle: pad.group, paddleFace, blob, triangles: recipe.tris };
+  return { root, body, J, arms, legs, apply, setGhost, dispose, ring, look, headObj: head, paddle: pad, paddleFace, blob, triangles: recipe.tris };
 }

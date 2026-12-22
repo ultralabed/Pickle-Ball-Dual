@@ -2,7 +2,7 @@
 import { h } from './dom.js';
 import { teamLabel, TEAM_COLOR } from './text.js';
 import { CUES } from './menu.js';
-import { t } from './i18n.js';
+import { t, playerName } from './i18n.js';
 import { canFullscreen, isFullscreen } from './device.js';
 
 const KEYS = [
@@ -55,7 +55,9 @@ export function createHud(root) {
   if (fsBtn) { tr.push(fsSync); fsSync(); }
   topRight.append(rallyEl, ...(fsBtn ? [fsBtn] : []), legendBtn, muteBtn, pauseBtn);
 
-  const el = h('div', { class: 'hud hidden' }, sb, topRight, refEl, bannerEl, toastEl, hintEl, chargeEl, legendEl);
+  const styleEl = h('div', { class: 'style-card hidden' });
+
+  const el = h('div', { class: 'hud hidden' }, sb, topRight, styleEl, refEl, bannerEl, toastEl, hintEl, chargeEl, legendEl);
   root.append(el);
 
   const api = { el, pauseBtn, muteBtn, legendBtn, fsBtn, fsSync };
@@ -82,16 +84,23 @@ export function createHud(root) {
     modeEl.textContent = `${t(`mode.${cfg.mode}`)} · ${t(`scoring.${cfg.scoring}`)}`;
     for (let i = 0; i < 2; i++) nameEl[i].textContent = teamLabel(state, i);
   }
+  /** small "who plays how" card for the AI players: shown before each serve (and for the first moments of a match) */
+  function styleCard(state) {
+    styleEl.replaceChildren(...state.players.filter((p) => p.style && p.id !== 0).map((p) => h('div', { class: 'sc-row' },
+      h('i', { style: `background:${TEAM_COLOR[p.team]}` }), h('span', { class: 'sc-name', text: playerName(p.name) }), h('b', { text: t(`style.${p.style}`) }))));
+  }
+  api.showStyles = (on) => setHidden(styleEl, !on);
   api.setup = (state) => {
     const cfg = state.config;
     labels(state);
+    styleCard(state);
     cfgSig = '';
     sb.classList.toggle('sideout-dbl', cfg.mode === 'doubles' && cfg.scoring === 'sideout');
     api.clearTransient();
   };
   api.clearTransient = () => {
     bannerEl.classList.add('hidden'); toastEl.classList.add('hidden'); hintEl.classList.add('hidden'); setHidden(rallyEl, true);
-    setHidden(chargeEl, true); refEl.classList.add('hidden'); toastT = bannerT = hintLock = refT = 0; lastHint = ''; toastSpec = bannerSpec = hintSpec = null;
+    setHidden(chargeEl, true); setHidden(styleEl, true); refEl.classList.add('hidden'); toastT = bannerT = hintLock = refT = 0; lastHint = ''; toastSpec = bannerSpec = hintSpec = null;
   };
 
   api.updateScore = (state) => {
@@ -112,19 +121,28 @@ export function createHud(root) {
     else setHidden(rallyEl, true);
   };
   function fillToast() {
-    const { shot, power } = toastSpec;
+    const { shot, power, note } = toastSpec;
     toastEl.innerHTML = '';
     const sub = t(`shot.${shot}.sub`);
     toastEl.append(h('b', { text: t(`shot.${shot}`) }));
     if (sub) toastEl.append(h('span', { text: sub }));
     if (power !== undefined && power > 0.55 && shot === 'drive') toastEl.append(h('em', { text: t('hud.power', { n: Math.round(power * 100) }) }));
+    if (note) {
+      toastEl.append(h('p', { class: `st-note ${note.kind}`, text: t(note.label) }));
+      if (note.tip) toastEl.append(h('p', { class: 'st-tip', text: t(note.tip) }));
+    }
   }
-  api.toast = (shot, power) => {
-    toastSpec = { shot, power };
+  api.toast = (shot, power, note = null) => {
+    // a coaching note must stay readable: a plain shot name does not overwrite it (a new note does)
+    if (!note && toastSpec && toastSpec.note && toastT > 0.4) return;
+    toastSpec = { shot, power, note };
     toastEl.className = `shot-toast s-${shot}`;
+    const dur = note ? (note.tip ? 3.6 : 1.7) : 0.9;
+    toastEl.style.setProperty('--toast-dur', `${dur}s`);
     fillToast();
+    if (note) toastEl.classList.add('noted');
     void toastEl.offsetWidth; toastEl.classList.add('pop');
-    toastT = 0.9;
+    toastT = dur;
   };
   /** `spec` is a function returning [main, sub] so the visible banner can be re-worded on a language change */
   function fillBanner() { const [main, sub] = bannerSpec(); bannerEl.firstChild.textContent = main; bannerEl.lastChild.textContent = sub || ''; }
@@ -148,7 +166,7 @@ export function createHud(root) {
   /** language changed: re-word everything that is on screen right now */
   api.relang = (state) => {
     for (const f of tr) f();
-    if (state) labels(state);
+    if (state) { labels(state); styleCard(state); }
     if (toastSpec && !toastEl.classList.contains('hidden')) fillToast();
     if (bannerSpec && !bannerEl.classList.contains('hidden')) fillBanner();
     if (hintSpec) hintEl.textContent = t(hintSpec);

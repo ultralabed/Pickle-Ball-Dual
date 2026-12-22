@@ -4,6 +4,8 @@ import { h } from './dom.js';
 import { TEAM_COLOR } from './text.js';
 import { t, getLang, LANGS } from './i18n.js';
 import { isTouchUI } from './device.js';
+import { AI_LEVELS, levelLabel } from './levels.js';
+import { FAULT_TYPES, SHOT_TYPES, averageRally, mixText } from './stats.js';
 
 const KEYHELP = [
   ['move', ['W', 'A', 'S', 'D']],
@@ -37,7 +39,8 @@ function seg(options, value, onPick) {
   return wrap;
 }
 const qualityOpts = () => [['low', t('common.low')], ['medium', t('common.medium')], ['high', t('common.high')]];
-const duprOpts = () => [[3, '3.0'], [4, '4.0'], [5, '5.0'], [6, '6.0']];
+const duprOpts = () => AI_LEVELS.map((v) => [v, levelLabel(v)]);
+const STYLE_KEYS = ['allround', 'banger', 'dinker', 'lobber'];
 
 export function createMenus(root, cbIn) {
   cb = cbIn;
@@ -86,13 +89,14 @@ export function createMenus(root, cbIn) {
       handed: seg([['R', t('common.right')], ['L', t('common.left')]], cfg.handed, (v) => { cfg.handed = v; cb.persist(cfg); }),
       quality: seg(qualityOpts(), cfg.quality, (v) => { cfg.quality = v; cb.quality && cb.quality(v); }),
     };
+    segs.opp.classList.add('lvl'); segs.mate.classList.add('lvl');
     mateRow.append(h('label', { text: t('setup.mate') }), segs.mate);
-    mateRow.classList.toggle('hidden', cfg.mode !== 'doubles');
+    mateRow.classList.add('lvlrow'); mateRow.classList.toggle('hidden', cfg.mode !== 'doubles');
     scoreNote.textContent = t(`scoring.${cfg.scoring}.note`); oppNote.textContent = t(`dupr.${cfg.opp}`);
-    const row = (label, s) => h('div', { class: 'row' }, h('label', { text: t(label) }), s);
+    const row = (label, s, cls) => h('div', { class: `row ${cls || ''}` }, h('label', { text: t(label) }), s);
     return h('div', { class: 'panel wide' }, h('h2', { text: t('setup.title') }),
       h('div', { class: 'form' },
-        row('setup.mode', segs.mode), row('setup.scoring', segs.scoring), scoreNote, row('setup.opp', segs.opp), oppNote,
+        row('setup.mode', segs.mode), row('setup.scoring', segs.scoring), scoreNote, row('setup.opp', segs.opp, 'lvlrow'), oppNote,
         mateRow, row('setup.hand', segs.handed), row('setup.quality', segs.quality)),
       h('div', { class: 'btn-row' }, btn(t('common.back'), 'ghost', () => cb.toMain()), btn(t('setup.start'), 'primary', () => cb.start({ ...cfg }))));
   };
@@ -120,10 +124,15 @@ export function createMenus(root, cbIn) {
       h('div', { class: 'helpcols' },
         left,
         h('div', { class: 'helpside' },
-          h('h3', { text: t('help.rules') }), h('ul', { class: 'rules' }, RULE_KEYS.map((r) => h('li', { text: t(r) }))),
-          h('h3', { text: t('help.rings') }),
-          h('div', { class: 'cues' }, CUES.map(([c, k]) => h('div', { class: 'cue' }, h('i', { style: `background:${c};box-shadow:0 0 10px ${c}` }), h('b', { text: t(`cue.${k}`) }), h('span', { text: t(touch && k === 'green' ? 'cue.green.d.touch' : `cue.${k}.d`) })))),
-          h('p', { class: 'tip', text: t(touch ? 'help.tip.touch' : 'help.tip') }))),
+          h('div', {},
+            h('h3', { text: t('help.rules') }), h('ul', { class: 'rules' }, RULE_KEYS.map((r) => h('li', { text: t(r) }))),
+            h('h3', { text: t('help.styles') }),
+            h('p', { class: 'styles-intro', text: t('help.styles.intro') }),
+            h('dl', { class: 'styledefs' }, STYLE_KEYS.flatMap((k) => [h('dt', { text: t(`style.${k}`) }), h('dd', { text: t(`style.${k}.d`) })]))),
+          h('div', {},
+            h('h3', { text: t('help.rings') }),
+            h('div', { class: 'cues' }, CUES.map(([c, k]) => h('div', { class: 'cue' }, h('i', { style: `background:${c};box-shadow:0 0 10px ${c}` }), h('b', { text: t(`cue.${k}`) }), h('span', { text: t(touch && k === 'green' ? 'cue.green.d.touch' : `cue.${k}.d`) })))),
+            h('p', { class: 'tip', text: t(touch ? 'help.tip.touch' : 'help.tip') })))),
       h('div', { class: 'btn-row' }, btn(t('common.back'), 'primary', () => cb.closeHelp(helpFrom))));
   });
 
@@ -136,6 +145,7 @@ export function createMenus(root, cbIn) {
       sound: seg([[0, t('common.on')], [1, t('common.muted')]], s.muted ? 1 : 0, (v) => cb.setSetting('muted', v === 1)),
       voice: seg([[1, t('common.on')], [0, t('common.off')]], s.voice ? 1 : 0, (v) => cb.setSetting('voice', v === 1)),
       legend: seg([[1, t('common.show')], [0, t('common.hide')]], s.legend ? 1 : 0, (v) => cb.setSetting('legend', v === 1)),
+      tips: seg([[1, t('common.on')], [0, t('common.off')]], s.tips === false ? 0 : 1, (v) => cb.setSetting('tips', v === 1)),
       lang: langSeg(),
     };
     const vol = h('input', { type: 'range', min: '0', max: '100', value: String(Math.round((s.volume ?? 0.8) * 100)), class: 'slider', onInput: (e) => cb.setSetting('volume', e.target.value / 100) });
@@ -143,7 +153,7 @@ export function createMenus(root, cbIn) {
     return h('div', { class: 'panel wide' }, h('h2', { text: t('settings.title') }),
       h('div', { class: 'form' },
         row(t('lang.label'), sg.lang), row(t('setup.quality'), sg.quality), row(t('settings.sound'), sg.sound), row(t('settings.volume'), vol),
-        row(t('settings.voice'), sg.voice), isTouchUI() ? null : row(t('settings.legend'), sg.legend)),
+        row(t('settings.voice'), sg.voice), row(t('settings.tips'), sg.tips), isTouchUI() ? null : row(t('settings.legend'), sg.legend)),
       h('p', { class: 'tip', text: t('settings.saved') }),
       h('div', { class: 'btn-row' }, btn(t('common.back'), 'primary', () => cb.closeSettings(setFrom))));
   };
@@ -166,7 +176,9 @@ export function createMenus(root, cbIn) {
     const body = h('div', { class: 'go-body' });
     if (r) {
       const win = r.winner === 0, names = r.names();
-      const stat = (label, a, b) => h('div', { class: 'strow' }, h('span', { class: 'sa', text: String(a) }), h('span', { class: 'sl', text: label }), h('span', { class: 'sb', text: String(b) }));
+      const stat = (label, a, b, cls) => h('div', { class: `strow ${cls || ''}` }, h('span', { class: 'sa', text: String(a) }), h('span', { class: 'sl', text: label }), h('span', { class: 'sb', text: String(b) }));
+      const group = (title) => h('h3', { class: 'stgroup', text: title });
+      const st = r.stats, pair = (label, key, cls) => stat(label, st[key][0], st[key][1], cls);
       body.append(
         h('div', { class: `go-head ${win ? 'win' : 'lose'}` }, h('div', { class: 'go-title', text: t(win ? 'go.win' : 'go.lose') }), h('div', { class: 'go-sub', text: t(win ? 'go.winSub' : 'go.loseSub') })),
         h('div', { class: 'go-score' },
@@ -174,10 +186,23 @@ export function createMenus(root, cbIn) {
           h('div', { class: 'gs-pts' }, h('b', { class: win ? 'w' : '', text: String(r.points[0]) }), h('span', { text: ':' }), h('b', { class: win ? '' : 'w', text: String(r.points[1]) })),
           h('div', { class: 'gs-team r' }, h('span', { text: names[1] }), h('i', { style: `background:${TEAM_COLOR[1]}` }))),
         h('div', { class: 'stats' },
-          stat(t('go.aces'), r.stats.aces[0], r.stats.aces[1]),
-          stat(t('go.winners'), r.stats.winners[0], r.stats.winners[1]),
-          stat(t('go.faults'), r.stats.faults[0], r.stats.faults[1]),
-          stat(t('go.longest'), t('go.longestVal', { n: r.stats.longest }), t('go.rallies', { n: r.stats.rallies }))));
+          h('div', { class: 'stcol' },
+            pair(t('go.ralliesWon'), 'ralliesWon'),
+            pair(t('go.winners'), 'winners'),
+            pair(t('go.aces'), 'aces'),
+            pair(t('go.unforced'), 'unforced'),
+            pair(t('go.forced'), 'forced'),
+            pair(t('go.kitchen'), 'kitchen'),
+            group(t('go.rallyLength')),
+            h('div', { class: 'strow one' }, h('span', { class: 'sl', text: t('go.longest') }), h('b', { text: t('go.longestVal', { n: st.longest }) })),
+            h('div', { class: 'strow one' }, h('span', { class: 'sl', text: t('go.average') }), h('b', { text: t('go.longestVal', { n: averageRally(st).toFixed(1) }) })),
+            h('div', { class: 'strow one' }, h('span', { class: 'sl', text: t('go.rallyCount') }), h('b', { text: String(st.rallies) }))),
+          h('div', { class: 'stcol' },
+            group(t('go.faultsByType')),
+            FAULT_TYPES.map((k) => stat(t(`go.ft.${k}`), st.faultTypes[0][k], st.faultTypes[1][k], 'sm')),
+            pair(t('go.faults'), 'faults', 'sm total'),
+            group(t('go.shotMix')),
+            SHOT_TYPES.map((k) => stat(t(`shot.${k}`), mixText(st, 0, k), mixText(st, 1, k), 'sm')))));
     }
     return h('div', { class: 'panel wide go' }, body,
       h('div', { class: 'btn-row' }, btn(t('pause.main'), 'ghost', () => cb.toMain()), btn(t('go.again'), 'primary', () => cb.restart())));

@@ -12,6 +12,8 @@ import { createMenus } from './ui/menu.js';
 import { createAudio } from './ui/audio.js';
 import { createVoice } from './ui/voice.js';
 import { loadSettings, saveSettings } from './ui/store.js';
+import { createCoach } from './ui/coach.js';
+import { createStats } from './ui/stats.js';
 import { teamLabel } from './ui/text.js';
 import { createTouch, installPageGuards } from './ui/touch.js';
 import { createWakeLock } from './ui/wake.js';
@@ -41,6 +43,7 @@ const audio = createAudio();
 const voice = createVoice();
 const wake = createWakeLock();
 const replayBuf = createReplayBuffer();
+const coach = createCoach();   // shot feedback; the "first few times" coaching tips are counted per page session
 let view = null, viewQuality = settings.quality;
 try {
   // multisampling is fixed at context creation: skip it for the low preset on touch devices (phones are fill-rate bound)
@@ -158,15 +161,16 @@ function buildDemoConfig() {
     { id: 2, team: 1, controller: 'ai', dupr: 4, handed: 'R', name: 'C' }, { id: 3, team: 1, controller: 'ai', dupr: 4, handed: 'L', name: 'D' } ] };
 }
 
-function resetStats() {
-  G.stats = { aces: [0, 0], winners: [0, 0], faults: [0, 0], longest: 0, rallies: 0 };
+function resetStats(state) {
+  G.tracker = createStats(state.players);
+  G.stats = G.tracker.data;
   G.lastFault = null; G.lastHumanVolley = -99;
 }
 
 function attachSim(sim, demo) {
   G.sim = sim; G.demo = demo; G.acc = 0; G.hitStop = 0; G.overTimer = 0; G.replayAt = null; G.replay = null;
   G.autoplay = false; G.sinceReplay = 3;
-  replayBuf.clear(); resetStats(); G.evlog.length = 0;
+  replayBuf.clear(); resetStats(sim.state); G.evlog.length = 0;
   view.setup(sim.state.config);
   view.setCue && view.setCue(0);
   endReplayVisuals();
@@ -309,11 +313,13 @@ function handleEvents(evs) {
   view.onEvents(evs);
   for (const e of evs) {
     if (demo) continue;
+    G.tracker.add(e);
     switch (e.type) {
       case 'hit':
         if (e.playerId === HUMAN) {
           if (isTouchUI()) buzz(e.shot === 'smash' ? 28 : 12);
-          hud.toast(e.isServe ? 'serve' : e.atp ? 'atp' : e.shot, e.power);
+          const note = settings.tips ? coach.feedback(e, { isReturn: s.rally.hits === 2 }) : null;
+          hud.toast(e.isServe ? 'serve' : e.atp ? 'atp' : e.shot, e.power, note);
           if (e.isVolley && !e.isServe) G.lastHumanVolley = s.time;
         }
         if (e.shot === 'smash') G.hitStop = Math.max(G.hitStop, 0.07);
@@ -328,14 +334,8 @@ function handleEvents(evs) {
 }
 
 function onRallyEnd(e) {
-  const s = G.sim.state, st = G.stats, f = G.lastFault;
-  st.rallies++; st.longest = Math.max(st.longest, e.hits);
+  const s = G.sim.state, f = G.lastFault;
   const w = e.winnerTeam;
-  if (f) {
-    if (f.reason === 'doubleBounce') {
-      if (e.hits <= 1) st.aces[w]++; else st.winners[w]++;
-    } else st.faults[f.team]++;
-  }
   // banner
   const reason = f && f.reason;
   const reasonText = () => (f ? (reason in FAULT_KEYS ? t(`fault.${reason}`) : t('fault.generic')) : t('fault.point'));
@@ -427,6 +427,7 @@ function updateHud(state, dt) {
   hud.updateScore(state);
   hud.showRally(state.phase === 'rally' || state.phase === 'serve' ? state.rally.hits : 0);
   input.tick();
+  hud.showStyles(G.mode === 'play' && (state.phase === 'preServe' || (state.time < 6 && state.phase !== 'gameOver')));
   touch.update(input.charge, input.charging, G.cue);
   hud.charge(input.charge, input.charging && G.mode === 'play');
   if (G.mode === 'play' && !G.autoplay) {

@@ -8,14 +8,14 @@ import { styleProf, TARGET } from './styles.js';
 import { heightBlend } from './height.js';
 
 export const PROF = {
-  3: { react: 0.45, timeSD: 0.05, volleyNear: 0.2, volleyFar: 0.04, smash: 0.45, kMistake: 0.12, third: 0.15,
-       lob3: 0.15, dropVsNet: 0.2, lobP: 0.15, driveBack: 0.65, dinkP: 0.45, speedUp: 0.5, serveDrive: 0.1, atp: 0, lowDrive: 0.55, highAtk: 0.6, highPow: 0.65, slop: 0.4, fade: 0.05, rsd: 0.1 },
-  4: { react: 0.30, timeSD: 0.03, volleyNear: 0.5, volleyFar: 0.1, smash: 0.7, kMistake: 0.03, third: 0.5,
-       lob3: 0.08, dropVsNet: 0.55, lobP: 0.08, driveBack: 0.45, dinkP: 0.75, speedUp: 0.2, serveDrive: 0.2, atp: 0, lowDrive: 0.2, highAtk: 0.85, highPow: 0.78, slop: 0.18, fade: 0.02, rsd: 0.06 },
-  5: { react: 0.20, timeSD: 0.018, volleyNear: 0.65, volleyFar: 0.15, smash: 0.85, kMistake: 0, third: 0.85,
-       lob3: 0.03, dropVsNet: 0.8, lobP: 0.1, driveBack: 0.3, dinkP: 0.78, speedUp: 0.45, serveDrive: 0.4, atp: 0.35, lowDrive: 0.07, highAtk: 0.95, highPow: 0.88, slop: 0.1, fade: 0.005, rsd: 0.03 },
-  6: { react: 0.12, timeSD: 0.008, volleyNear: 0.8, volleyFar: 0.25, smash: 0.95, kMistake: 0, third: 0.88,
-       lob3: 0.02, dropVsNet: 0.85, lobP: 0.1, driveBack: 0.25, dinkP: 0.8, speedUp: 0.55, serveDrive: 0.55, atp: 1, lowDrive: 0.04, highAtk: 0.98, highPow: 0.92, slop: 0.06, fade: 0.002, rsd: 0.015 },
+  3: { netP: 0.75, react: 0.36, timeSD: 0.042, volleyNear: 0.4, volleyFar: 0.04, smash: 0.45, kMistake: 0.08, third: 0.32,
+       lob3: 0.15, dropVsNet: 0.4, lobP: 0.15, driveBack: 0.65, dinkP: 0.45, speedUp: 0.5, serveDrive: 0.1, atp: 0, lowDrive: 0.55, highAtk: 0.6, highPow: 0.65, slop: 0.32, fade: 0.04, rsd: 0.08 },
+  4: { netP: 1, react: 0.28, timeSD: 0.026, volleyNear: 0.5, volleyFar: 0.1, smash: 0.7, kMistake: 0.03, third: 0.5,
+       lob3: 0.08, dropVsNet: 0.55, lobP: 0.08, driveBack: 0.45, dinkP: 0.75, speedUp: 0.2, serveDrive: 0.2, atp: 0, lowDrive: 0.2, highAtk: 0.85, highPow: 0.78, slop: 0.15, fade: 0.015, rsd: 0.05 },
+  5: { netP: 1, react: 0.18, timeSD: 0.018, volleyNear: 0.65, volleyFar: 0.15, smash: 0.85, kMistake: 0, third: 0.85,
+       lob3: 0.03, dropVsNet: 0.8, lobP: 0.1, driveBack: 0.3, dinkP: 0.78, speedUp: 0.5, serveDrive: 0.4, atp: 0.35, lowDrive: 0.07, highAtk: 0.95, highPow: 0.88, slop: 0.1, fade: 0.005, rsd: 0.03 },
+  6: { netP: 1, react: 0.15, timeSD: 0.014, volleyNear: 0.8, volleyFar: 0.25, smash: 0.95, kMistake: 0, third: 0.88,
+       lob3: 0.02, dropVsNet: 0.85, lobP: 0.1, driveBack: 0.25, dinkP: 0.83, speedUp: 0.43, serveDrive: 0.45, atp: 1, lowDrive: 0.04, highAtk: 0.98, highPow: 0.92, slop: 0.06, fade: 0.004, rsd: 0.025 },
 };
 // Interpolated (and style-adjusted) profile for a player; cached per dupr+style.
 const profCache = new Map();
@@ -48,7 +48,9 @@ function moveToward(p, t, inp) {
 
 export function aiOnHit(sim, p, shot, atp) {
   const s = sim.state, I = s.internal;
-  const L = level(p.dupr), T = p.team;
+  const T = p.team;
+  // does this player think of coming up to the kitchen line? (4.0+ always, 3.0 only sometimes)
+  const L = level(p.dupr) >= 4 || nextRand(I) < profFor(p).netP ? 4 : 3;
   const own = Math.abs(p.pos.z);
   if (shot === 'serve') { I.teamDepth[0] = 'back'; I.teamDepth[1] = 'back'; return; }
   if (shot === 'lob') I.teamDepth[1 - T] = 'back';
@@ -259,7 +261,7 @@ function pickTx(s, I, p, L, swing, ownZ) {
   const tgt = opps.reduce((a, q) => (Math.abs(q.pos.x - s.ball.pos.x) < Math.abs(a.pos.x - s.ball.pos.x) ? q : a), opps[0]);
   const r = nextRand(I);
   if (L === 6 && (swing === 'dink' || swing === 'drop') && nextRand(I) < 0.35) {
-    return (avg > 0 ? -1 : 1) * 2.9;
+    return (avg > 0 ? -1 : 1) * 2.55;
   }
   if (L === 6 && swing === 'drive' && ownZ <= 4.3 && r < 0.2) return tgt.pos.x; // speed-up at the body
   if (r < 0.45) {

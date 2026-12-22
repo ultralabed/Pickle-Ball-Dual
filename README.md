@@ -11,7 +11,8 @@ Guides (static pages, readable without JavaScript): [How to play](https://ultral
 ## Features
 
 - Doubles (you + AI partner vs two AI) or singles
-- AI opponents at DUPR 3.0, 4.0, 5.0 and 6.0 (partner level selectable in doubles)
+- AI opponents at DUPR 3.0 to 6.0 in half steps (partner level selectable in doubles), each with a play style
+- Shot tips and post-match statistics
 - Traditional side-out scoring to 11 (doubles start at 0-0-2, server 1 and 2) and rally scoring to 15, win by 2
 - Real rules: diagonal serve, two-bounce rule, kitchen (non-volley zone), faults, lines are in
 - Shots: drive, drop, dink, lob, automatic smash on high balls, automatic around-the-post (ATP)

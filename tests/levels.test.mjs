@@ -5,20 +5,32 @@ import { STYLES, styleFor } from '../src/sim/styles.js';
 import { runJobs } from './lib/levels.mjs';
 import { aiSim } from './lib/util.mjs';
 
-test('level spacing: adjacent levels are competitive but the stronger side wins more rallies', async () => {
-  const jobs = [];
-  for (const [hi, lo] of [[4, 3], [5, 4], [6, 5], [4, 4], [4.5, 4]]) jobs.push({ mode: 'doubles', hi, lo, n: 24, base: 100 });
-  for (const [hi, lo] of [[4, 3], [5, 4], [6, 5]]) jobs.push({ mode: 'singles', hi, lo, n: 16, base: 300 });
+// Seeds are fixed, so these are exact regression numbers, not flaky samples; the bands leave room for honest retuning.
+// The full table (more games) comes from `node dev/playtest/levelstats.mjs 240`.
+test('level spacing: adjacent levels win 58-65 % of rallies and the weaker team still steals games', async () => {
+  const adj = [[4, 3], [5, 4], [6, 5]], jobs = [];
+  for (const mode of ['doubles', 'singles']) for (const [hi, lo] of adj) jobs.push({ mode, hi, lo, n: 100, base: 100 });
+  for (const L of [3, 4, 5, 6]) jobs.push({ mode: 'doubles', hi: L, lo: L, n: 40, base: 100 });
+  jobs.push({ mode: 'doubles', hi: 4.5, lo: 4, n: 40, base: 100 });
   const r = await runJobs(jobs);
-  const row = (i) => `${jobs[i].mode} ${jobs[i].hi}v${jobs[i].lo}: rally ${r[i].rallyPct.toFixed(1)}% hits ${r[i].avgHits.toFixed(2)}`;
+  const row = (i) => `${jobs[i].mode} ${jobs[i].hi}v${jobs[i].lo}: rally ${r[i].rallyPct.toFixed(1)}% games ${r[i].wins}/${r[i].n} hits ${r[i].avgHits.toFixed(2)}`;
   console.log('# ' + r.map((_, i) => row(i)).join(' | '));
-  for (let i = 0; i < 3; i++) assert.ok(r[i].rallyPct >= 56 && r[i].rallyPct <= 70, row(i));
-  assert.ok(r[3].rallyPct >= 44 && r[3].rallyPct <= 56, row(3));            // same level ~50 %
-  assert.ok(r[4].rallyPct > 50 && r[4].rallyPct < r[0].rallyPct + 3, row(4)); // interpolated level is in between
-  for (let i = 5; i < 8; i++) assert.ok(r[i].rallyPct >= 56 && r[i].rallyPct <= 72, row(i));
-  // rally length increases with level, without a huge 4.0 -> 5.0 cliff
-  assert.ok(r[0].avgHits < r[1].avgHits && r[1].avgHits < r[2].avgHits, 'avg hits grow with level');
-  assert.ok(r[1].avgHits < 2.2 * r[0].avgHits, 'no cliff between 4.0 and 5.0');
+  let upsets = 0, games = 0;
+  for (let i = 0; i < 6; i++) {
+    assert.ok(r[i].rallyPct >= 58 && r[i].rallyPct <= 65, row(i));
+    const up = 1 - r[i].wins / r[i].n;
+    assert.ok(up >= 0.03 && up <= 0.2, row(i));       // per matchup: +-3 points of sampling noise around 7-12 %
+    upsets += r[i].n - r[i].wins; games += r[i].n;
+  }
+  assert.ok(upsets / games >= 0.07 && upsets / games <= 0.18, `upset rate ${upsets}/${games}`);
+  const same = r.slice(6, 10);
+  for (let i = 6; i < 10; i++) assert.ok(r[i].rallyPct >= 46 && r[i].rallyPct <= 54, row(i));
+  assert.ok(r[10].rallyPct > 50 && r[10].rallyPct < 62, row(10));    // interpolated level is in between
+  // rally length grows with level; 6.0 is clearly the longest
+  for (let i = 1; i < 4; i++) assert.ok(same[i].avgHits > same[i - 1].avgHits, 'avg hits grow with level');
+  assert.ok(same[3].avgHits >= 11 && same[3].avgHits <= 15, row(9));
+  assert.ok(same[2].avgHits >= 8 && same[2].avgHits <= 11, row(8));
+  assert.ok(same[3].avgHits > same[2].avgHits * 1.15, '6.0 clearly longer than 5.0');
 });
 
 test('styles: same-level matchups between styles stay balanced', async () => {
@@ -30,6 +42,24 @@ test('styles: same-level matchups between styles stay balanced', async () => {
     assert.ok(x.rallyPct >= 40 && x.rallyPct <= 60, msg);
   });
   console.log('# styles: ' + r.map((x, i) => `L${jobs[i].hi} ${jobs[i].styles.join('/')} ${x.rallyPct.toFixed(0)}%`).join(' | '));
+});
+
+test('6.0 and 5.0 play real kitchen dink exchanges', () => {
+  for (const [L, share] of [[5, 0.2], [6, 0.28]]) {
+    let rallies = 0, exchanges = 0;
+    for (let seed = 0; seed < 12; seed++) {
+      const sim = aiSim('doubles', 'sideout', 400 + seed, L, L), s = sim.state;
+      let run = 0, best = 0;
+      while (s.phase !== 'gameOver' && s.tick < 900000) {
+        sim.step({});
+        for (const e of sim.drainEvents()) {
+          if (e.type === 'hit') { run = e.shot === 'dink' ? run + 1 : 0; best = Math.max(best, run); }
+          if (e.type === 'rallyEnd') { rallies++; if (best >= 4) exchanges++; run = best = 0; }
+        }
+      }
+    }
+    assert.ok(exchanges / rallies >= share, `L${L}: ${exchanges}/${rallies} rallies with 4+ dinks in a row`);
+  }
 });
 
 test('styles: deterministic per (seed, id), stored in player state, survive snapshot/restore', () => {

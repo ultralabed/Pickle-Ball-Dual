@@ -454,8 +454,12 @@ export function createView(canvas, opts = {}) {
     },
     /** swing-timing cue for the human's ground ring: 0 none, 1 approaching, 2 swing now, 3 would be a fault, 4 swing NOW at the sweet spot */
     setCue(c) { cue = c | 0; },
+    /** the GPU-only environment map does not survive a WebGL context loss: rebuild it */
+    onContextRestored() { if (envRT) { envRT.dispose(); envRT = null; } applyEnvironment(); },
     setCamera(mode) {
       if (mode !== 'play' && mode !== 'replay' && mode !== 'menu') return;
+      // a replay starts in the past: contact points remembered from live play would aim the arm / eyes at the wrong shot
+      if (mode === 'replay' && camMode !== 'replay') for (const r of players.values()) { r.contactPos = null; r.contactTick = -1e9; }
       if (mode !== camMode) { camMode = mode; camSwitchT = 0; }
       if (mode === 'replay' && lastState) {
         // pick the side that is not blocked: the side the human's team is nearer to

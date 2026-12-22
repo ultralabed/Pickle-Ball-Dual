@@ -86,7 +86,7 @@ function showContextLost(on) {
   document.body.append(box);
 }
 canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); G.ctxLost = true; try { pause(); } catch (err) { /* ignore */ } showContextLost(true); });
-canvas.addEventListener('webglcontextrestored', () => { G.ctxLost = false; showContextLost(false); idleRender = 2; });
+canvas.addEventListener('webglcontextrestored', () => { G.ctxLost = false; showContextLost(false); view.onContextRestored(); idleRender = 2; });
 
 const input = createInput({
   onEscape: () => onEscape(),
@@ -318,7 +318,10 @@ function handleEvents(evs) {
       case 'hit':
         if (e.playerId === HUMAN) {
           if (isTouchUI()) buzz(e.shot === 'smash' ? 28 : 12);
-          const note = settings.tips ? coach.feedback(e, { isReturn: s.rally.hits === 2 }) : null;
+          // no praise / advice for a hit that is itself a fault (volley in the kitchen, two-bounce rule)
+          const illegal = evs.some((f) => f.type === 'fault' && f.playerId === HUMAN && (f.reason === 'kitchen' || f.reason === 'twoBounceRule'));
+          const note = settings.tips && !illegal ? coach.feedback(e, { isReturn: s.rally.hits === 2 }) : null;
+          if (note && window.innerWidth <= 520) note.tip = null;   // phones show the one-line verdict only (see styles.css)
           hud.toast(e.isServe ? 'serve' : e.atp ? 'atp' : e.shot, e.power, note);
           if (e.isVolley && !e.isServe) G.lastHumanVolley = s.time;
         }
